@@ -1,11 +1,13 @@
 """Student Success Early-Warning: advisor dashboard (DS-311, Group 03).
 
 Pages
+0. Overview           what the dashboard does, key findings, how the analysis fits together
 1. At-risk students   ranked list from the Random Forest (Areeba's feature set B and preprocessing, notebook 06)
 2. What-if            change one student's details and see the predicted risk
 3. Cohort profiles    K-means student groups, Ward comparison and seed stability (Qudsia's clustering, notebook 05)
 4. Dropout rules      association rules IF ... THEN Dropout (Madeeha's notebook 04)
 5. Model results      comparison table from notebook 06
+6. About              data, methods, limits, team
 """
 from pathlib import Path
 
@@ -297,6 +299,26 @@ html, body, [class*="css"], .stMarkdown, .stDataFrame { font-family: 'Inter', 'S
 .band { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; }
 .note { font-size: 12.5px; color: #6B7280; margin-top: 10px; }
 h2, h3 { color: #0B2545; }
+.hero .chips { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.hero .chip { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); color: #fff;
+              padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; }
+.finding { background: #fff; border: 1px solid #E5E9F0; border-radius: 12px; padding: 16px 18px;
+           box-shadow: 0 1px 3px rgba(16,24,40,.06); height: 100%; }
+.finding .t { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6B7280; font-weight: 600; }
+.finding .h { font-size: 16px; font-weight: 700; color: #0B2545; margin: 5px 0 6px 0; line-height: 1.3; }
+.finding .b { font-size: 13px; color: #4B5563; line-height: 1.55; }
+.step { background: #fff; border: 1px solid #E5E9F0; border-radius: 12px; padding: 14px 16px; height: 100%;
+        box-shadow: 0 1px 3px rgba(16,24,40,.06); }
+.step .num { width: 26px; height: 26px; border-radius: 50%; background: #0B2545; color: #fff; font-size: 13px;
+             font-weight: 700; display: flex; align-items: center; justify-content: center; margin-bottom: 8px; }
+.step .st { font-weight: 700; color: #0B2545; font-size: 14px; }
+.step .sd { font-size: 12.5px; color: #6B7280; margin-top: 3px; line-height: 1.5; min-height: 56px; }
+.section { font-size: 17px; font-weight: 700; color: #0B2545; margin: 26px 0 4px 0; }
+.footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid #E5E9F0; font-size: 12px; color: #6B7280;
+          text-align: center; line-height: 1.8; }
+.footer a { color: #1B6CA8; text-decoration: none; }
+[data-testid="stDownloadButton"] button, .stButton button { border-radius: 8px; font-weight: 600; }
+button[data-baseweb="tab"] { font-weight: 600; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -336,6 +358,8 @@ st.markdown("""
   <div class="eyebrow">DS-311 Data Mining &nbsp;\u00b7&nbsp; Group 03 &nbsp;\u00b7&nbsp; Project P10</div>
   <h1>Student Success Early-Warning</h1>
   <div class="sub">Advisor decision-support platform: identify students at risk of dropping out early enough to help.</div>
+  <div class="chips"><span class="chip">4,424 students</span><span class="chip">36 features</span>
+    <span class="chip">Dropout \u00b7 Enrolled \u00b7 Graduate</span><span class="chip">Rules \u00b7 Profiles \u00b7 Prediction</span></div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -371,20 +395,36 @@ def bullet_list(items):
 # ================================================================ pages
 def page_risk_list():
     page_header("At-risk students", "Students ranked by predicted dropout risk from admission data and first-semester results.")
-    df = scored_students()
-    total_drop = int((df["actual"] == "Dropout").sum())
+    full = scored_students()
 
     c1, c2 = st.columns([3, 1])
     threshold = c1.slider("Flag students with predicted risk of at least (%)", 10, 90, 60, step=5)
     top_n = c2.number_input("Rows to show", 10, 500, 50, step=10)
+    with st.expander("More filters"):
+        f1, f2, f3 = st.columns(3)
+        fees = f1.selectbox("Tuition fees", ["All", "Up to date", "Not up to date"])
+        debt = f2.selectbox("Debtor", ["All", "Yes", "No"])
+        age_grp = f3.selectbox("Age at enrollment", ["All", "19 or younger", "20 to 24", "25 or older"])
+    df = full
+    if fees != "All":
+        df = df[df["Tuition fees up to date"] == (1 if fees == "Up to date" else 0)]
+    if debt != "All":
+        df = df[df["Debtor"] == (1 if debt == "Yes" else 0)]
+    if age_grp != "All":
+        a = df["Age at enrollment"]
+        df = df[{"19 or younger": a <= 19, "20 to 24": (a >= 20) & (a <= 24), "25 or older": a >= 25}[age_grp]]
+    if df.empty:
+        st.info("No students match these filters.")
+        return
+    total_drop = int((df["actual"] == "Dropout").sum())
     flagged = df[df["risk"] >= threshold]
     hit = int((flagged["actual"] == "Dropout").sum())
 
     kpi_row([
-        ("Students screened", f"{len(df):,}", "First-year cohort", NAVY),
+        ("Students in view", f"{len(df):,}", "First-year cohort" if len(df) == len(full) else "After filters", NAVY),
         ("Flagged", f"{len(flagged):,}", f"{len(flagged) / len(df) * 100:.0f}% of students", RED),
         ("Flagged who dropped out", f"{hit / len(flagged) * 100:.0f}%" if len(flagged) else "-", "Precision, checked against known outcomes", TEAL),
-        ("Dropouts captured", f"{hit / total_drop * 100:.0f}%", f"{hit:,} of {total_drop:,} dropouts", BLUE)])
+        ("Dropouts captured", f"{hit / total_drop * 100:.0f}%" if total_drop else "-", f"{hit:,} of {total_drop:,} dropouts", BLUE)])
 
     left, right = st.columns([3, 2])
     with left:
@@ -409,25 +449,32 @@ def page_risk_list():
         st.markdown("**Students by risk band**")
         st.altair_chart(style_chart(bb, 230), width="stretch")
 
-    view = flagged.sort_values("risk", ascending=False).head(int(top_n)).copy()
+    ranked = flagged.sort_values("risk", ascending=False)
+    view = ranked.head(int(top_n)).copy()
     if view.empty:
         st.info("No students are flagged at this threshold. Lower the slider.")
         return
     yes_no = lambda s: s.map({1: "Yes", 0: "No"})
-    show = pd.DataFrame({
-        "Student ID": view.index,
-        "Risk band": view["risk"].apply(lambda r: band(r)[0]).values,
-        "Dropout risk (%)": view["risk"].values,
-        "Reasons (simple flags)": view.apply(reasons, axis=1).values,
-        "Debtor": yes_no(view["Debtor"]).values,
-        "Fees up to date": yes_no(view["Tuition fees up to date"]).values,
-        "Age": view["Age at enrollment"].values,
-        "Units approved": view["Curricular units 1st sem (approved)"].values,
-        "Grade": view["Curricular units 1st sem (grade)"].round(1).values})
+
+    def table_for(v):
+        return pd.DataFrame({
+            "Student ID": v.index,
+            "Risk band": v["risk"].apply(lambda r: band(r)[0]).values,
+            "Dropout risk (%)": v["risk"].values,
+            "Reasons (simple flags)": v.apply(reasons, axis=1).values,
+            "Debtor": yes_no(v["Debtor"]).values,
+            "Fees up to date": yes_no(v["Tuition fees up to date"]).values,
+            "Age": v["Age at enrollment"].values,
+            "Units approved": v["Curricular units 1st sem (approved)"].values,
+            "Grade": v["Curricular units 1st sem (grade)"].round(1).values})
+
+    show = table_for(view)
     st.markdown("**Flagged students**")
     st.dataframe(show, width="stretch", height=340, hide_index=True, column_config={
         "Dropout risk (%)": st.column_config.ProgressColumn("Dropout risk (%)", min_value=0, max_value=100, format="%.0f"),
         "Reasons (simple flags)": st.column_config.TextColumn(width="large")})
+    st.download_button("Download all flagged students (CSV)", table_for(ranked).to_csv(index=False).encode("utf-8"),
+                       "flagged_students.csv", "text/csv")
 
     # ---- student record
     st.markdown('<div class="ptitle" style="font-size:18px;margin-top:18px">Student record</div>', unsafe_allow_html=True)
@@ -435,7 +482,7 @@ def page_risk_list():
                        format_func=lambda i: f"Student {i}   |   predicted risk {df.loc[i, 'risk']:.0f}%")
     rec = df.loc[sid]
     label, colour = band(rec["risk"])
-    typical = pd.concat([df[CODE_COLS + BINARY_COLS].mode().iloc[0], df[ADMISSION_NUM + SEM1_NUM].median()])
+    typical = pd.concat([full[CODE_COLS + BINARY_COLS].mode().iloc[0], full[ADMISSION_NUM + SEM1_NUM].median()])
     g1, g2, g3 = st.columns([1.15, 1.35, 1.3], gap="medium")
     with g1:
         with st.container(border=True):
@@ -472,19 +519,38 @@ def page_what_if():
     model = final_model()
     base = pd.concat([df[CODE_COLS + BINARY_COLS].mode().iloc[0], df[ADMISSION_NUM + SEM1_NUM].median()])
 
+    defaults = {"wi_approved": int(base["Curricular units 1st sem (approved)"]),
+                "wi_grade": float(round(base["Curricular units 1st sem (grade)"], 1)),
+                "wi_age": int(base["Age at enrollment"]),
+                "wi_tuition": bool(base["Tuition fees up to date"]),
+                "wi_debtor": bool(base["Debtor"]),
+                "wi_scholar": bool(base["Scholarship holder"])}
+    scenarios = {
+        "Typical student": {},
+        "Passed nothing, fees not up to date": {"wi_approved": 0, "wi_grade": 0.0, "wi_tuition": False},
+        "Passed nothing, debtor": {"wi_approved": 0, "wi_grade": 0.0, "wi_debtor": True},
+        "Strong first semester": {"wi_approved": max(defaults["wi_approved"], 6), "wi_grade": 14.0},
+        "Mature student, fees not up to date": {"wi_age": 32, "wi_tuition": False}}
+
+    def apply_scenario():
+        for k, v in {**defaults, **scenarios[st.session_state["wi_scenario"]]}.items():
+            st.session_state[k] = v
+
+    for k, v in defaults.items():
+        st.session_state.setdefault(k, v)
+
     left, right = st.columns([1, 1], gap="large")
     with left:
         with st.container(border=True):
+            st.selectbox("Start from a scenario", list(scenarios), key="wi_scenario", on_change=apply_scenario)
             st.markdown("**Student details**")
-            approved = st.slider("Units approved in 1st semester", 0, int(df["Curricular units 1st sem (approved)"].max()),
-                                 int(base["Curricular units 1st sem (approved)"]))
-            grade = st.slider("Average grade in 1st semester", 0.0, 20.0,
-                              float(round(base["Curricular units 1st sem (grade)"], 1)), step=0.5)
-            age = st.slider("Age at enrollment", 17, 70, int(base["Age at enrollment"]))
+            approved = st.slider("Units approved in 1st semester", 0, int(df["Curricular units 1st sem (approved)"].max()), key="wi_approved")
+            grade = st.slider("Average grade in 1st semester", 0.0, 20.0, step=0.5, key="wi_grade")
+            age = st.slider("Age at enrollment", 17, 70, key="wi_age")
             t1, t2, t3 = st.columns(3)
-            tuition = t1.toggle("Fees up to date", value=bool(base["Tuition fees up to date"]))
-            debtor = t2.toggle("Debtor", value=bool(base["Debtor"]))
-            scholar = t3.toggle("Scholarship", value=bool(base["Scholarship holder"]))
+            tuition = t1.toggle("Fees up to date", key="wi_tuition")
+            debtor = t2.toggle("Debtor", key="wi_debtor")
+            scholar = t3.toggle("Scholarship", key="wi_scholar")
 
     row = base.copy()
     row["Curricular units 1st sem (approved)"] = approved
@@ -501,6 +567,12 @@ def page_what_if():
         with st.container(border=True):
             st.markdown("**Predicted outcome**")
             st.markdown(gauge(risk, colour, f"{label} dropout risk", "Chance of Dropout for this student profile"), unsafe_allow_html=True)
+            typ = dict(zip(model.classes_, model.predict_proba(pd.DataFrame([base[FEATURES_B]]))[0]))["Dropout"] * 100
+            diff = risk - typ
+            arrow = "up" if diff > 0.5 else ("down" if diff < -0.5 else "about the same as")
+            st.markdown(f'<div class="d">Typical student: <b>{typ:.0f}%</b>. This profile is '
+                        + (f'<b>{abs(diff):.0f} points {arrow}</b>.' if arrow != "about the same as" else '<b>about the same</b>.') + '</div>',
+                        unsafe_allow_html=True)
             data = pd.DataFrame({"Outcome": ["Dropout", "Enrolled", "Graduate"],
                                  "Probability (%)": [p["Dropout"] * 100, p["Enrolled"] * 100, p["Graduate"] * 100]})
             ch = alt.Chart(data).mark_bar(cornerRadiusEnd=4, size=26).encode(
@@ -547,6 +619,8 @@ def page_profiles():
     st.caption("Dashed line: overall dropout rate.")
 
     st.dataframe(stats.round(1), width="stretch", hide_index=True)
+    st.download_button("Download profile table (CSV)", stats.round(2).to_csv(index=False).encode("utf-8"),
+                       "cohort_profiles.csv", "text/csv")
     st.markdown(f'<div class="note">Features: 18 columns, standardised, reduced with PCA to {n_comp} components. The silhouette '
                 'score is low (about 0.16), so the groups overlap: these are descriptive profiles, not sharply separated groups. '
                 'Profile names are derived from each group\'s averages. Associations, not causes.</div>', unsafe_allow_html=True)
@@ -634,6 +708,7 @@ def page_rules():
             "Support (%)": st.column_config.NumberColumn(format="%.1f"),
             "Confidence (%)": st.column_config.NumberColumn(format="%.1f"),
             "Lift": st.column_config.NumberColumn(format="%.2f")})
+        st.download_button("Download all rules (CSV)", rules.to_csv(index=False).encode("utf-8"), "dropout_rules.csv", "text/csv")
     with right:
         sc = alt.Chart(rules.assign(**{"Support (%)": rules["support"] * 100, "Confidence (%)": rules["confidence"] * 100})).mark_circle(
             size=70, opacity=0.75).encode(
@@ -719,15 +794,125 @@ def page_results():
                 unsafe_allow_html=True)
 
 
+def goto(page):
+    st.session_state["nav"] = page
+
+
+def page_overview():
+    df = load_df()
+    n = len(df)
+    drop_n = int((df["Target"] == "Dropout").sum())
+    stats, _ = cluster_profiles()
+    top = stats.iloc[0]
+    share = top["Students"] * top["Dropout %"] / 100 / drop_n * 100
+    rules, _ = mine_rules(0.05, 0.50)
+
+    page_header("Overview", "Why this dashboard exists, what we found, and where to look next.")
+    st.markdown("Many first-year students leave university before they graduate. An advisor can only help if the risk is "
+                "visible early. This dashboard combines three analyses of one student dataset (association rules, student "
+                "profiles and prediction models) into a single decision-support tool.")
+    kpi_row([
+        ("Students analysed", f"{n:,}", "first-year cohort", NAVY),
+        ("Dropout rate", f"{drop_n / n * 100:.0f}%", f"{drop_n:,} students dropped out", RED),
+        ("Highest-risk profile", f"{top['Dropout %']:.0f}%", f"dropout. {top['Students'] / n * 100:.0f}% of students, {share:.0f}% of all dropouts", TEAL),
+        ("Best model", "SVM", "macro-F1 0.68 on the held-out test set", BLUE)])
+
+    st.markdown('<div class="section">Key findings</div>', unsafe_allow_html=True)
+    others = stats.iloc[1:]
+    if len(rules):
+        r0 = rules.iloc[0]
+        rule_text = (f"IF {r0['IF (antecedent)']} THEN Dropout. {r0['confidence'] * 100:.0f}% of matching students dropped out "
+                     f"(lift {r0['lift']:.2f}).")
+    else:
+        rule_text = "No rule passes the default thresholds."
+    cards = [
+        ("Timing", "First-semester results are the biggest signal",
+         "Adding first-semester results lifts the best model's macro-F1 from 0.57 to 0.67 in cross-validation. "
+         "Admission data alone is not enough to predict dropout well."),
+        ("Profiles", "One clearly high-risk group",
+         f"{top['Profile']}: {int(top['Students']):,} students with {top['Dropout %']:.0f}% dropout. "
+         f"The other groups range from {others['Dropout %'].min():.0f}% to {others['Dropout %'].max():.0f}%."),
+        ("Rules", "The strongest dropout rule", rule_text),
+        ("Limits", "Decision support, not a verdict",
+         "Student groups overlap (silhouette about 0.16), the Enrolled class is the hardest to predict, and rules "
+         "describe association, not cause.")]
+    for col, (t, h, b) in zip(st.columns(4), cards):
+        col.markdown(f'<div class="finding"><div class="t">{t}</div><div class="h">{h}</div><div class="b">{b}</div></div>',
+                     unsafe_allow_html=True)
+
+    st.markdown('<div class="section">How the analysis fits together</div>', unsafe_allow_html=True)
+    steps = [("Data", "UCI student dropout data: 4,424 students, 36 features, three outcomes.", "About"),
+             ("Rules", "Apriori finds IF ... THEN Dropout patterns in simple student facts.", "Dropout rules"),
+             ("Profiles", "K-means groups similar students; Ward and ten seeds test the groups.", "Cohort profiles"),
+             ("Prediction", "Four classifiers compared; first-semester results tested against admission only.", "Model results"),
+             ("Dashboard", "Ranked at-risk list and what-if tool for advisors.", "At-risk students")]
+    for k, (col, (name, desc, target)) in enumerate(zip(st.columns(len(steps)), steps), start=1):
+        with col:
+            st.markdown(f'<div class="step"><div class="num">{k}</div><div class="st">{name}</div><div class="sd">{desc}</div></div>',
+                        unsafe_allow_html=True)
+            st.button(f"Open {target}", key=f"go_{k}", on_click=goto, args=(target,), width="stretch")
+
+    st.markdown('<div class="section">About the data</div>', unsafe_allow_html=True)
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        st.markdown('Students enrolled in Portuguese higher-education programmes. Each record has admission details, '
+                    'family background, first- and second-semester results and the final outcome (Dropout, Enrolled or Graduate). '
+                    'Second-semester results are not used for prediction because they arrive too late for an early warning.')
+        st.markdown("Source: UCI Machine Learning Repository, *Predict Students' Dropout and Academic Success* (CC BY 4.0). "
+                    "Realinho, Machado, Baptista and Martins (2022), *Data* 7(11), 146.")
+    with right:
+        mix = df["Target"].value_counts().rename_axis("Outcome").reset_index(name="Students")
+        ch = alt.Chart(mix).mark_bar(cornerRadiusEnd=4, size=22).encode(
+            x=alt.X("Students:Q"), y=alt.Y("Outcome:N", sort=["Graduate", "Dropout", "Enrolled"], title=None),
+            color=alt.Color("Outcome:N", legend=None, scale=alt.Scale(domain=["Dropout", "Enrolled", "Graduate"], range=[RED, GREY, TEAL])),
+            tooltip=["Outcome", "Students"])
+        st.altair_chart(style_chart(ch, 150), width="stretch")
+
+
+def page_about():
+    page_header("About this project", "Data, methods, limits and the team behind the dashboard.")
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        st.markdown('<div class="section" style="margin-top:4px">Data</div>', unsafe_allow_html=True)
+        st.markdown("UCI *Predict Students' Dropout and Academic Success* (dataset id 697): 4,424 students, 36 features and three "
+                    "outcomes. Licence CC BY 4.0. Realinho, V., Machado, J., Baptista, L., Martins, M. V. (2022). *Data*, 7(11), 146. "
+                    "https://doi.org/10.3390/data7110146")
+        st.markdown('<div class="section">Methods</div>', unsafe_allow_html=True)
+        st.dataframe(pd.DataFrame({
+            "Step": ["Loading, quality and exploration", "Transformations", "Association rules", "Clustering", "Classification"],
+            "What we did": ["Loaded the data, checked quality, explored distributions",
+                            "Prepared features for the later steps",
+                            "Apriori rules of the form IF ... THEN Dropout (lift of at least 1.2)",
+                            "K-means (k = 5) on PCA components; compared with Ward and tested over ten seeds",
+                            "Decision Tree, Naive Bayes, Random Forest, SVM; stratified 5-fold CV, macro-F1, separate test set"],
+            "Notebook": ["01, 02", "03", "04", "05", "06"]}), width="stretch", hide_index=True)
+    with right:
+        st.markdown('<div class="section" style="margin-top:4px">Team</div>', unsafe_allow_html=True)
+        st.markdown("**Areeba Zahra**: classification (notebook 06)  \n**Qudsia Batool**: clustering (notebook 05)  \n"
+                    "**Madeeha Noor**: association rules (notebook 04) and this dashboard")
+        st.markdown('<div class="section">Using it responsibly</div>', unsafe_allow_html=True)
+        st.markdown("- Risk scores support an advisor's judgment. They are never an automatic decision.\n"
+                    "- Rules and profiles show association, not cause.\n"
+                    "- Predictions use first-semester results, so they are available after the first semester, not at admission.\n"
+                    "- The Enrolled class is hard to separate, and student groups overlap.\n"
+                    "- Flags are based on a model trained on past students and can be wrong for an individual.")
+        st.markdown("[Code and notebooks on GitHub](https://github.com/madeeha-noor/Student-Success-Early-Warning)")
+
+
 # ================================================================ layout
-PAGES = {"At-risk students": page_risk_list, "What-if analysis": page_what_if, "Cohort profiles": page_profiles,
-         "Dropout rules": page_rules, "Model results": page_results}
+PAGES = {"Overview": page_overview, "At-risk students": page_risk_list, "What-if analysis": page_what_if, "Cohort profiles": page_profiles,
+         "Dropout rules": page_rules, "Model results": page_results, "About": page_about}
 NAV = list(PAGES)
-choice = st.segmented_control("Navigate", NAV, default=NAV[0], key="nav", label_visibility="collapsed") or NAV[0]
+st.session_state.setdefault("nav", NAV[0])
+choice = st.segmented_control("Navigate", NAV, key="nav", label_visibility="collapsed") or NAV[0]
 st.sidebar.markdown('<div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6B7280;font-weight:600">'
                     'About</div>', unsafe_allow_html=True)
 st.sidebar.markdown('<div style="font-size:13px;color:#4B5563;line-height:1.65;margin-top:6px"><b style="color:#0B2545">Group 03</b><br>'
-                    'Areeba Zahra \u00b7 Qudsia Batool \u00b7 Madeeha Noor<br><br>'
+                    'Areeba Zahra \u00b7 Madeeha Noor \u00b7 Qudsia Batool<br><br>'
                     'Data: UCI Predict Students\' Dropout and Academic Success (CC BY 4.0).<br><br>'
                     'Decision support for advisors, never an automatic decision.</div>', unsafe_allow_html=True)
 PAGES[choice]()
+st.markdown('<div class="footer">Student Success Early-Warning \u00b7 DS-311 Data Mining, Fall 2026 \u00b7 Group 03 \u00b7 NUST<br>'
+            'Data: UCI Predict Students\' Dropout and Academic Success (CC BY 4.0) \u00b7 '
+            '<a href="https://github.com/madeeha-noor/Student-Success-Early-Warning" target="_blank">Code on GitHub</a><br>'
+            'Decision support for advisors, never an automatic decision.</div>', unsafe_allow_html=True)
