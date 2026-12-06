@@ -9,6 +9,8 @@ Pages
 5. Model results      comparison table from notebook 06
 6. About              data, methods, limits, team
 """
+import json
+import sys
 from pathlib import Path
 
 import altair as alt
@@ -67,6 +69,27 @@ def load_df():
     return df
 
 
+# Heavy results are stored as small CSV files in results/cache/, so the deployed app shows them straight away.
+# Create them once with:  python app.py --precompute   (delete the folder to refresh after changing data or models)
+CACHE_DIR = Path(__file__).parent / "results" / "cache"
+
+
+def _read_cache(name, **kw):
+    try:
+        p = CACHE_DIR / name
+        return pd.read_csv(p, **kw) if p.exists() else None
+    except Exception:
+        return None
+
+
+def _write_cache(df, name, **kw):
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        df.to_csv(CACHE_DIR / name, **kw)
+    except Exception:
+        pass
+
+
 def make_pre():
     return ColumnTransformer([
         ("codes", OneHotEncoder(handle_unknown="ignore"), CODE_COLS),
@@ -79,9 +102,12 @@ def make_pipeline():
     return Pipeline([("preprocessing", make_pre()), ("classifier", rf)])
 
 
-@st.cache_data(show_spinner="Computing learning curves (about a minute, first time only)...")
+@st.cache_data(show_spinner="Preparing learning curves (first visit only)...")
 def learning_curves():
     """Train and validation macro-F1 as the number of training students grows (models and preprocessing as in notebook 06)."""
+    cached = _read_cache("learning_curves.csv")
+    if cached is not None:
+        return cached
     from sklearn.model_selection import learning_curve, train_test_split
     df = load_df()
     X_tr, _, y_tr, _ = train_test_split(df[FEATURES_B], df["Target"], test_size=0.2, stratify=df["Target"], random_state=SEED)
@@ -95,15 +121,21 @@ def learning_curves():
     for name, model in models.items():
         pipe = Pipeline([("preprocessing", make_pre()), ("classifier", model)])
         sizes, tr, va = learning_curve(pipe, X_tr, y_tr, cv=cv, scoring="f1_macro", n_jobs=-1,
-                                       train_sizes=[0.2, 0.4, 0.6, 0.8, 1.0], shuffle=True, random_state=SEED)
-        for n, a, b in zip(sizes, tr.mean(axis=1), va.mean(axis=1)):
-            rows.append({"Model": name, "Training students": int(n), "Train": a, "Validation": b})
-    return pd.DataFrame(rows)
+                                       train_sizes=np.linspace(0.15, 1.0, 8), shuffle=True, random_state=SEED)
+        for n, a, a_sd, b, b_sd in zip(sizes, tr.mean(axis=1), tr.std(axis=1), va.mean(axis=1), va.std(axis=1)):
+            rows.append({"Model": name, "Training students": int(n), "Train": a, "Train std": a_sd,
+                         "Validation": b, "Validation std": b_sd})
+    out = pd.DataFrame(rows)
+    _write_cache(out, "learning_curves.csv", index=False)
+    return out
 
 
 @st.cache_data(show_spinner="Scoring students (first run only, about a minute)...")
 def scored_students():
     """Out-of-fold dropout probability: every student is scored by a model that never saw that student."""
+    cached = _read_cache("scored_students.csv", index_col="student_id")
+    if cached is not None and len(cached) == len(load_df()):
+        return cached
     df = load_df()
     X, y = df[FEATURES_B], df["Target"]
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
@@ -113,6 +145,7 @@ def scored_students():
     out["risk"] = proba[:, classes.index("Dropout")] * 100
     out["actual"] = y.values
     out.index.name = "student_id"
+    _write_cache(out, "scored_students.csv", index=True)
     return out
 
 
@@ -177,6 +210,13 @@ def cluster_space():
 @st.cache_data(show_spinner="Comparing K-means with Ward clustering and checking stability (about a minute, first time only)...")
 def cluster_evaluation():
     """Notebook 05, steps 4 and 5: hierarchical comparison and ten-seed stability."""
+    try:
+        cached = {k: pd.read_csv(CACHE_DIR / f"ce_{k}.csv") for k in ("sil", "stab", "high")}
+        cached["cross"] = pd.read_csv(CACHE_DIR / "ce_cross.csv", index_col=0)
+        cached["ari_hc"] = float(json.loads((CACHE_DIR / "ce_meta.json").read_text())["ari_hc"])
+        return cached
+    except Exception:
+        pass
     from sklearn.cluster import AgglomerativeClustering
     from sklearn.metrics import adjusted_rand_score, silhouette_score
     df = load_df()
@@ -218,7 +258,15 @@ def cluster_evaluation():
         m = lab == low
         high.append({"Seed": sd, "Students": int(m.sum()), "Avg approved units": appr[m].mean(),
                      "Dropout %": drop[m].mean() * 100})
-    return {"sil": sil, "ari_hc": ari_hc, "cross": cross, "stab": pd.DataFrame(stab), "high": pd.DataFrame(high)}
+    out = {"sil": sil, "ari_hc": ari_hc, "cross": cross, "stab": pd.DataFrame(stab), "high": pd.DataFrame(high)}
+    try:
+        for k in ("sil", "stab", "high"):
+            _write_cache(out[k], f"ce_{k}.csv", index=False)
+        _write_cache(cross, "ce_cross.csv", index=True)
+        (CACHE_DIR / "ce_meta.json").write_text(json.dumps({"ari_hc": float(ari_hc)}))
+    except Exception:
+        pass
+    return out
 
 
 def build_items(df):
@@ -755,38 +803,68 @@ def page_results():
                 '<div class="psub">How each model\'s score changes as it sees more training students. '
                 'This is the classical-model version of a loss curve: the gap between the train and validation lines shows overfitting.</div>',
                 unsafe_allow_html=True)
-    if st.button("Compute learning curves (about a minute)") or st.session_state.get("lc_on"):
-        st.session_state["lc_on"] = True
-        lc = learning_curves()
-        order = ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"]
-        palette = [BLUE, GREY, TEAL, NAVY]
+    lc = learning_curves()
+    for col in ("Train std", "Validation std"):
+        if col not in lc:
+            lc[col] = 0.0
+    order = ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"]
+    palette = [BLUE, GREY, TEAL, NAVY]
+    baseline = 0.222
 
-        st.markdown("**Validation score by model**")
-        a = alt.Chart(lc).mark_line(point=True, strokeWidth=2.5).encode(
-            x=alt.X("Training students:Q", title="Number of training students"),
-            y=alt.Y("Validation:Q", title="Validation macro-F1", scale=alt.Scale(domain=[0, 0.8])),
-            color=alt.Color("Model:N", sort=order, scale=alt.Scale(domain=order, range=palette),
-                            legend=alt.Legend(orient="top", title=None)),
-            tooltip=["Model", "Training students", alt.Tooltip("Validation:Q", format=".3f")])
-        base = alt.Chart(pd.DataFrame({"y": [0.222]})).mark_rule(color=RED, strokeDash=[5, 4]).encode(y="y:Q")
-        st.altair_chart(style_chart(a + base, 320), width="stretch")
+    # did the models learn? one row per model, at the largest and smallest training size
+    ordered = lc.sort_values("Training students")
+    last = ordered.groupby("Model").tail(1).set_index("Model").loc[order]
+    first = ordered.groupby("Model").head(1).set_index("Model").loc[order]
 
-        st.markdown("**Train versus validation, per model**")
-        long = lc.melt(["Model", "Training students"], value_vars=["Train", "Validation"], var_name="Score", value_name="Macro-F1")
-        f = alt.Chart(long).mark_line(point=True, strokeWidth=2.5).encode(
-            x=alt.X("Training students:Q", title="Training students"),
-            y=alt.Y("Macro-F1:Q", scale=alt.Scale(domain=[0, 1.05])),
-            color=alt.Color("Score:N", scale=alt.Scale(domain=["Train", "Validation"], range=[RED, NAVY]),
-                            legend=alt.Legend(orient="top", title=None))
-        ).properties(width=180, height=230).facet(column=alt.Column("Model:N", sort=order, title=None))
-        f = f.configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC") \
-             .configure_view(strokeWidth=0).configure_legend(labelColor="#4B5563")
-        st.altair_chart(f, width="content")
-        st.markdown('<div class="note"><b>How to read it:</b> a train line far above the validation line means the model memorises '
-                    'the training students and generalises less well (overfitting). Lines that flatten mean more data would add little. '
-                    'A low validation line close to the train line means the model is too simple or its assumptions do not fit the data. '
-                    'Computed on the 80% training split with 3-fold cross-validation; the Random Forest uses 100 trees here to keep it fast.</div>',
-                    unsafe_allow_html=True)
+    def reading(r):
+        if r["Validation"] < baseline + 0.05:
+            return "Stays at the baseline: learns almost nothing"
+        if r["Train"] - r["Validation"] > 0.2:
+            return "Overfits: memorises the training students"
+        return "Balanced: train and validation are close"
+
+    summary = pd.DataFrame({
+        "Model": order,
+        "Train": last["Train"].values, "Validation": last["Validation"].values,
+        "Gap (train - validation)": (last["Train"] - last["Validation"]).values,
+        "Gain over baseline": (last["Validation"] - baseline).values,
+        "Change from smallest to largest size": (last["Validation"] - first["Validation"]).values,
+        "Reading": [reading(r) for _, r in last.iterrows()]})
+    st.markdown("**Did the models learn?** (macro-F1 at the largest training size; the baseline of always predicting the biggest class is 0.222)")
+    st.dataframe(summary, width="stretch", hide_index=True, column_config={
+        c: st.column_config.NumberColumn(format="%+.3f" if c.startswith(("Gain", "Change")) else "%.3f")
+        for c in summary.columns if c not in ("Model", "Reading")})
+
+    st.markdown("**Validation score by model** (shaded band: one standard deviation across the 3 folds)")
+    lc = lc.assign(low=lc["Validation"] - lc["Validation std"], high=lc["Validation"] + lc["Validation std"])
+    color = alt.Color("Model:N", sort=order, scale=alt.Scale(domain=order, range=palette), legend=alt.Legend(orient="top", title=None))
+    x = alt.X("Training students:Q", title="Number of training students")
+    band = alt.Chart(lc).mark_area(opacity=0.14).encode(x=x, y=alt.Y("low:Q", scale=alt.Scale(domain=[0.1, 0.8])), y2="high:Q", color=color)
+    line = alt.Chart(lc).mark_line(point=True, strokeWidth=2.5).encode(
+        x=x, y=alt.Y("Validation:Q", title="Validation macro-F1", scale=alt.Scale(domain=[0.1, 0.8])), color=color,
+        tooltip=["Model", "Training students", alt.Tooltip("Validation:Q", format=".3f"), alt.Tooltip("Validation std:Q", format=".3f")])
+    rule = alt.Chart(pd.DataFrame({"y": [baseline]})).mark_rule(color=RED, strokeDash=[5, 4]).encode(y="y:Q")
+    st.altair_chart(style_chart(band + line + rule, 330), width="stretch")
+    st.caption("Dashed red line: majority-class baseline (0.222). The y-axis is zoomed to 0.1 to 0.8 so the differences are visible.")
+
+    st.markdown("**Train versus validation, per model**")
+    long = lc.melt(["Model", "Training students"], value_vars=["Train", "Validation"], var_name="Score", value_name="Macro-F1")
+    f = alt.Chart(long).mark_line(point=True, strokeWidth=2.5).encode(
+        x=alt.X("Training students:Q", title="Training students"),
+        y=alt.Y("Macro-F1:Q", scale=alt.Scale(domain=[0, 1.05])),
+        color=alt.Color("Score:N", scale=alt.Scale(domain=["Train", "Validation"], range=[RED, NAVY]),
+                        legend=alt.Legend(orient="top", title=None))
+    ).properties(width=180, height=230).facet(column=alt.Column("Model:N", sort=order, title=None))
+    f = f.configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC") \
+         .configure_view(strokeWidth=0).configure_legend(labelColor="#4B5563")
+    st.altair_chart(f, width="content")
+    st.markdown('<div class="note"><b>How to read it:</b> the models did learn. SVM and Random Forest score about three times the baseline. '
+                'A flat validation line is a result, not a bug: it means more students would add little, so better features are needed. '
+                'Decision Tree and Random Forest reach 1.0 on the training students because they memorise them, which is why their validation '
+                'scores are lower (overfitting). Naive Bayes stays at the baseline, most likely because its assumptions do not fit these '
+                'mostly categorical features. SVM has the smallest gap between train and validation. '
+                'Computed on the 80% training split with 3-fold cross-validation; the Random Forest uses 100 trees here.</div>',
+                unsafe_allow_html=True)
     st.write("")
     st.markdown('<div class="note">First-semester results lift every useful model by about 0.06 to 0.10 macro-F1. '
                 'Naive Bayes stays near the baseline. The Enrolled class is the hardest to separate. '
@@ -897,6 +975,22 @@ def page_about():
                     "- The Enrolled class is hard to separate, and student groups overlap.\n"
                     "- Flags are based on a model trained on past students and can be wrong for an individual.")
         st.markdown("[Code and notebooks on GitHub](https://github.com/madeeha-noor/Student-Success-Early-Warning)")
+
+
+def precompute():
+    """python app.py --precompute : compute the slow results once and save them in results/cache/ (commit that folder)."""
+    import shutil
+    shutil.rmtree(CACHE_DIR, ignore_errors=True)
+    for label, fn in [("learning curves", learning_curves), ("student risk scores", scored_students),
+                      ("clustering evaluation", cluster_evaluation)]:
+        print(f"Computing {label} ...", flush=True)
+        fn()
+    print("Done. Files in", CACHE_DIR, ":", sorted(p.name for p in CACHE_DIR.glob("*")))
+
+
+if __name__ == "__main__" and "--precompute" in sys.argv:
+    precompute()
+    sys.exit(0)
 
 
 # ================================================================ layout
