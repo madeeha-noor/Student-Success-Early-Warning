@@ -102,19 +102,25 @@ def make_pipeline():
     return Pipeline([("preprocessing", make_pre()), ("classifier", rf)])
 
 
+LC_MODELS = ["Decision Tree", "Decision Tree (depth 6)", "Naive Bayes", "Random Forest", "Random Forest (depth 8)", "SVM"]
+
+
 @st.cache_data(show_spinner="Preparing learning curves (first visit only)...")
 def learning_curves():
     """Train and validation macro-F1 as the number of training students grows (models and preprocessing as in notebook 06)."""
     cached = _read_cache("learning_curves.csv")
-    if cached is not None:
+    if cached is not None and set(LC_MODELS) <= set(cached["Model"]):
         return cached
     from sklearn.model_selection import learning_curve, train_test_split
     df = load_df()
     X_tr, _, y_tr, _ = train_test_split(df[FEATURES_B], df["Target"], test_size=0.2, stratify=df["Target"], random_state=SEED)
     models = {
         "Decision Tree": DecisionTreeClassifier(random_state=SEED, class_weight="balanced"),
+        "Decision Tree (depth 6)": DecisionTreeClassifier(max_depth=6, min_samples_leaf=10, random_state=SEED, class_weight="balanced"),
         "Naive Bayes": GaussianNB(),
         "Random Forest": RandomForestClassifier(n_estimators=100, random_state=SEED, class_weight="balanced", n_jobs=1),
+        "Random Forest (depth 8)": RandomForestClassifier(n_estimators=100, max_depth=8, min_samples_leaf=5, random_state=SEED,
+                                                          class_weight="balanced", n_jobs=1),
         "SVM": SVC(kernel="rbf", class_weight="balanced", random_state=SEED)}
     cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=SEED)
     rows = []
@@ -807,8 +813,8 @@ def page_results():
     for col in ("Train std", "Validation std"):
         if col not in lc:
             lc[col] = 0.0
-    order = ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"]
-    palette = [BLUE, GREY, TEAL, NAVY]
+    order = LC_MODELS
+    palette = [BLUE, "#8FC1E8", GREY, TEAL, "#7CCFC4", NAVY]
     baseline = 0.222
 
     # did the models learn? one row per model, at the largest and smallest training size
@@ -830,7 +836,8 @@ def page_results():
         "Gain over baseline": (last["Validation"] - baseline).values,
         "Change from smallest to largest size": (last["Validation"] - first["Validation"]).values,
         "Reading": [reading(r) for _, r in last.iterrows()]})
-    st.markdown("**Did the models learn?** (macro-F1 at the largest training size; the baseline of always predicting the biggest class is 0.222)")
+    st.markdown("**Did the models learn?** (macro-F1 at the largest training size; the baseline of always predicting the biggest class is 0.222). "
+                "The *depth* rows limit how deep the trees may grow, the standard way to stop trees from memorising the training students.")
     st.dataframe(summary, width="stretch", hide_index=True, column_config={
         c: st.column_config.NumberColumn(format="%+.3f" if c.startswith(("Gain", "Change")) else "%.3f")
         for c in summary.columns if c not in ("Model", "Reading")})
@@ -854,16 +861,18 @@ def page_results():
         y=alt.Y("Macro-F1:Q", scale=alt.Scale(domain=[0, 1.05])),
         color=alt.Color("Score:N", scale=alt.Scale(domain=["Train", "Validation"], range=[RED, NAVY]),
                         legend=alt.Legend(orient="top", title=None))
-    ).properties(width=180, height=230).facet(column=alt.Column("Model:N", sort=order, title=None))
+    ).properties(width=230, height=190).facet(facet=alt.Facet("Model:N", sort=order, title=None), columns=3)
     f = f.configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC") \
          .configure_view(strokeWidth=0).configure_legend(labelColor="#4B5563")
     st.altair_chart(f, width="content")
     st.markdown('<div class="note"><b>How to read it:</b> the models did learn. SVM and Random Forest score about three times the baseline. '
-                'A flat validation line is a result, not a bug: it means more students would add little, so better features are needed. '
-                'Decision Tree and Random Forest reach 1.0 on the training students because they memorise them, which is why their validation '
-                'scores are lower (overfitting). Naive Bayes stays at the baseline, most likely because its assumptions do not fit these '
-                'mostly categorical features. SVM has the smallest gap between train and validation. '
-                'Computed on the 80% training split with 3-fold cross-validation; the Random Forest uses 100 trees here.</div>',
+                'An unrestricted Decision Tree or Random Forest reaches 1.0 on the training students because it memorises them, so its '
+                'validation score is much lower (overfitting). Limiting the depth takes the train line down towards the validation line and '
+                'narrows the gap, which shows overfitting being controlled. The validation score is the honest measure, and all results '
+                'reported in this dashboard are validation or test scores. A flat validation line means more students would add little, '
+                'so better features are needed. Naive Bayes stays at the baseline, most likely because its assumptions do not fit these mostly '
+                'categorical features. SVM has the smallest gap without any limit. '
+                'Computed on the 80% training split with 3-fold cross-validation; forests use 100 trees here.</div>',
                 unsafe_allow_html=True)
     st.write("")
     st.markdown('<div class="note">First-semester results lift every useful model by about 0.06 to 0.10 macro-F1. '
