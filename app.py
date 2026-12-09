@@ -28,7 +28,7 @@ from sklearn.preprocessing import OneHotEncoder, RobustScaler, StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
-st.set_page_config(page_title="Student Success Early-Warning", page_icon="🎓", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Student Success Early-Warning", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
 SEED = 42
 
 # ---- feature sets (same lists as notebook 06, Feature Set B = admission + first semester)
@@ -90,6 +90,28 @@ def _write_cache(df, name, **kw):
         pass
 
 
+RESULTS_DIR = Path(__file__).parent / "results"
+
+
+def _read_results(name):
+    """Files written by notebook 07 (tuning). They are optional: the dashboard works without them."""
+    try:
+        p = RESULTS_DIR / name
+        return pd.read_csv(p) if p.exists() else None
+    except Exception:
+        return None
+
+
+def final_model_info():
+    t = _read_results("tuned_cv_results.csv")
+    if t is None:
+        return None
+    try:
+        return t[t["Variant"] == "Tuned"].sort_values("CV Macro-F1", ascending=False).iloc[0]
+    except Exception:
+        return None
+
+
 def make_pre():
     return ColumnTransformer([
         ("codes", OneHotEncoder(handle_unknown="ignore"), CODE_COLS),
@@ -108,6 +130,9 @@ LC_MODELS = ["Decision Tree", "Decision Tree (depth 6)", "Naive Bayes", "Random 
 @st.cache_data(show_spinner="Preparing learning curves (first visit only)...")
 def learning_curves():
     """Train and validation macro-F1 as the number of training students grows (models and preprocessing as in notebook 06)."""
+    tuned = _read_results("learning_curves_tuned.csv")      # produced by notebook 07 (default and tuned models)
+    if tuned is not None:
+        return tuned
     cached = _read_cache("learning_curves.csv")
     if cached is not None and set(LC_MODELS) <= set(cached["Model"]):
         return cached
@@ -328,57 +353,97 @@ NAVY, BLUE, TEAL, RED, GREY, LIGHT = "#0B2545", "#1B6CA8", "#1B7A99", "#C0392B",
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap');
+:root { --ink: #0B2545; --blue: #1B6CA8; --gold: #B08D3C; --line: #DCE3EE; --muted: #5B6577; }
 html, body, [class*="css"], .stMarkdown, .stDataFrame { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; }
-.block-container { padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1240px; }
+.stApp { background: #F6F8FB; }
+.block-container { padding-top: 0 !important; padding-bottom: 3rem; max-width: 1240px; }
 [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer, #MainMenu { display: none !important; }
-[data-testid="stSidebar"] { border-right: 1px solid #E5E9F0; }
-.hero { background: linear-gradient(115deg, #0B2545 0%, #13315C 55%, #1B6CA8 100%); color: #fff;
-        padding: 26px 32px; border-radius: 14px; margin-bottom: 22px; }
-.hero .eyebrow { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; opacity: .75; font-weight: 600; }
-.hero h1 { color: #fff; font-size: 30px; font-weight: 700; margin: 6px 0 4px 0; padding: 0; line-height: 1.2; }
-.hero .sub { font-size: 14px; opacity: .85; }
-.ptitle { font-size: 22px; font-weight: 700; color: #0B2545; margin: 4px 0 2px 0; }
-.psub { font-size: 14px; color: #5B6577; margin-bottom: 16px; }
-.kpi { background: #fff; border: 1px solid #E5E9F0; border-left: 5px solid #1B6CA8; border-radius: 12px;
-       padding: 15px 18px; box-shadow: 0 1px 3px rgba(16,24,40,.06); height: 100%; }
-.kpi .l { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6B7280; font-weight: 600; }
-.kpi .v { font-size: 30px; font-weight: 700; color: #0B2545; line-height: 1.25; }
-.kpi .s { font-size: 12px; color: #6B7280; }
-.card { background: #fff; border: 1px solid #E5E9F0; border-radius: 12px; padding: 16px 18px;
-        box-shadow: 0 1px 3px rgba(16,24,40,.06); height: 100%; }
-.card .n { font-size: 12px; font-weight: 600; color: #0B2545; min-height: 34px; }
+header[data-testid="stHeader"] { background: transparent; height: 1.2rem; }
+[data-testid="stSidebar"] { border-right: 1px solid var(--line); }
+h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
+
+/* masthead */
+.mast { background: #fff; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px;
+        box-shadow: 0 2px 10px rgba(11,37,69,.07); overflow: hidden; margin-bottom: 14px; }
+.mast .bar { height: 6px; background: linear-gradient(90deg, #0B2545 0%, #1B6CA8 68%, #B08D3C 100%); }
+.mast .row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 30px; flex-wrap: wrap; }
+.mast .brand { display: flex; align-items: center; gap: 18px; }
+.mast .eyebrow { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
+.mast .title { font-family: 'Source Serif 4', Georgia, serif; font-size: 30px; font-weight: 700; color: var(--ink); line-height: 1.15; margin: 3px 0 4px 0; }
+.mast .sub { font-size: 13.5px; color: var(--muted); max-width: 640px; line-height: 1.5; }
+.mast .stats { display: flex; gap: 24px; }
+.mast .stat { border-left: 1px solid var(--line); padding-left: 20px; }
+.mast .stat b { display: block; font-family: 'Source Serif 4', Georgia, serif; font-size: 27px; color: var(--ink); line-height: 1.1; }
+.mast .stat span { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+
+/* navigation (Streamlit segmented control restyled as a tab bar; both old and new Streamlit markup) */
+[data-testid="stButtonGroup"] { background: #fff; border: 1px solid var(--line); border-radius: 8px; gap: 0 !important; padding: 0 6px; flex-wrap: wrap; }
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"],
+[data-testid="stBaseButton-segmented_control"], [data-testid="stBaseButton-segmented_controlActive"] {
+    border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; outline: 0 !important;
+    font-weight: 600 !important; color: var(--muted) !important; padding: 13px 18px !important; border-bottom: 3px solid transparent !important; }
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"] p { font-weight: 600 !important; color: inherit !important; }
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"]:hover, [data-testid="stBaseButton-segmented_control"]:hover {
+    color: var(--ink) !important; background: #F1F5FA !important; }
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"], [data-testid="stBaseButton-segmented_controlActive"] {
+    color: var(--ink) !important; border-bottom: 3px solid var(--blue) !important; background: #EEF4FB !important; }
+
+/* page headers */
+.eyebrow-s { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: var(--blue); font-weight: 700; margin-top: 20px; }
+.ptitle { font-family: 'Source Serif 4', Georgia, serif; font-size: 29px; font-weight: 700; color: var(--ink); margin: 2px 0 4px 0; line-height: 1.2; }
+.psub { font-size: 14px; color: var(--muted); margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.section { font-family: 'Source Serif 4', Georgia, serif; font-size: 21px; font-weight: 700; color: var(--ink);
+           margin: 32px 0 12px 0; padding-bottom: 7px; border-bottom: 1px solid var(--line); position: relative; }
+.section::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 58px; height: 3px; background: var(--gold); }
+
+/* statement band (overview) */
+.statement { background: linear-gradient(115deg, #0B2545 0%, #12335E 58%, #1B6CA8 100%); border-radius: 10px; padding: 36px 40px;
+             margin: 22px 0 20px 0; position: relative; overflow: hidden; }
+.statement::after { content: ""; position: absolute; right: -70px; top: -70px; width: 280px; height: 280px; border-radius: 50%; background: rgba(255,255,255,.06); }
+.statement .k { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #E3C98A; font-weight: 700; }
+.statement h2 { font-family: 'Source Serif 4', Georgia, serif; color: #fff !important; font-size: 34px; margin: 8px 0 12px 0; line-height: 1.2; max-width: 780px; padding: 0; }
+.statement p { color: #D8E2F0; font-size: 15px; max-width: 740px; line-height: 1.65; margin: 0; }
+
+/* cards */
+.kpi { background: #fff; border: 1px solid var(--line); border-top: 3px solid #1B6CA8; border-radius: 6px; min-height: 132px;
+       padding: 15px 18px 14px 18px; box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.kpi .l { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.kpi .v { font-family: 'Source Serif 4', Georgia, serif; font-size: 33px; font-weight: 700; color: var(--ink); line-height: 1.2; margin-top: 2px; }
+.kpi .s { font-size: 12px; color: var(--muted); }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px;
+        box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.card .n { font-size: 12px; font-weight: 600; color: var(--ink); min-height: 34px; }
 .card .p { font-size: 32px; font-weight: 700; line-height: 1.2; }
-.card .d { font-size: 12px; color: #6B7280; margin-top: 4px; }
+.card .d { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .band { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; }
-.note { font-size: 12.5px; color: #6B7280; margin-top: 10px; }
-h2, h3 { color: #0B2545; }
-.hero .chips { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
-.hero .chip { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); color: #fff;
-              padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; }
-.finding { background: #fff; border: 1px solid #E5E9F0; border-radius: 12px; padding: 16px 18px;
-           box-shadow: 0 1px 3px rgba(16,24,40,.06); height: 100%; }
-.finding .t { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6B7280; font-weight: 600; }
-.finding .h { font-size: 16px; font-weight: 700; color: #0B2545; margin: 5px 0 6px 0; line-height: 1.3; }
-.finding .b { font-size: 13px; color: #4B5563; line-height: 1.55; }
-.step { background: #fff; border: 1px solid #E5E9F0; border-radius: 12px; padding: 14px 16px; height: 100%;
-        box-shadow: 0 1px 3px rgba(16,24,40,.06); }
-.step .num { width: 26px; height: 26px; border-radius: 50%; background: #0B2545; color: #fff; font-size: 13px;
-             font-weight: 700; display: flex; align-items: center; justify-content: center; margin-bottom: 8px; }
-.step .st { font-weight: 700; color: #0B2545; font-size: 14px; }
-.step .sd { font-size: 12.5px; color: #6B7280; margin-top: 3px; line-height: 1.5; min-height: 56px; }
-.section { font-size: 17px; font-weight: 700; color: #0B2545; margin: 26px 0 4px 0; }
-.footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid #E5E9F0; font-size: 12px; color: #6B7280;
-          text-align: center; line-height: 1.8; }
-.footer a { color: #1B6CA8; text-decoration: none; }
-[data-testid="stDownloadButton"] button, .stButton button { border-radius: 8px; font-weight: 600; }
+.note { font-size: 13px; color: #3E4A5E; margin-top: 10px; background: #EEF4FB; border-left: 3px solid var(--blue);
+        border-radius: 0 6px 6px 0; padding: 10px 14px; line-height: 1.6; }
+.finding { background: #fff; border: 1px solid var(--line); border-top: 3px solid var(--gold); border-radius: 6px; padding: 16px 18px; min-height: 262px;
+           box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.finding .t { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
+.finding .h { font-family: 'Source Serif 4', Georgia, serif; font-size: 18px; font-weight: 700; color: var(--ink); margin: 5px 0 6px 0; line-height: 1.3; }
+.finding .b { font-size: 13px; color: #4B5563; line-height: 1.6; }
+.step { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; height: 100%; box-shadow: 0 1px 4px rgba(11,37,69,.06); }
+.step .num { width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 13px; font-weight: 700;
+             display: flex; align-items: center; justify-content: center; margin-bottom: 8px; }
+.step .st { font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; color: var(--ink); font-size: 16px; }
+.step .sd { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.5; min-height: 56px; }
+
+/* footer */
+.footer { margin-top: 50px; background: #0B2545; color: #C9D5E6; border-radius: 10px; padding: 32px 36px 20px 36px; font-size: 12.5px; line-height: 1.7; }
+.footer .cols { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 36px; }
+.footer .h { font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 16px; font-weight: 700; margin-bottom: 8px; }
+.footer a { color: #E3C98A; text-decoration: none; }
+.footer .base { border-top: 1px solid rgba(255,255,255,.18); margin-top: 22px; padding-top: 12px; font-size: 11.5px; color: #9FB2CC; }
+[data-testid="stDownloadButton"] button, .stButton button { border-radius: 6px; font-weight: 600; }
 button[data-baseweb="tab"] { font-weight: 600; }
 </style>
 """, unsafe_allow_html=True)
 
 
 def kpi(label, value, sub="", accent=BLUE):
-    return (f'<div class="kpi" style="border-left-color:{accent}"><div class="l">{label}</div>'
+    return (f'<div class="kpi" style="border-top-color:{accent}"><div class="l">{label}</div>'
             f'<div class="v">{value}</div><div class="s">{sub}</div></div>')
 
 
@@ -389,7 +454,12 @@ def kpi_row(items):
 
 
 def page_header(title, sub):
-    st.markdown(f'<div class="ptitle">{title}</div><div class="psub">{sub}</div>', unsafe_allow_html=True)
+    try:
+        eyebrow = f"Section {NAV.index(title) + 1:02d}"
+    except Exception:
+        eyebrow = "Dashboard"
+    st.markdown(f'<div class="eyebrow-s">{eyebrow}</div><div class="ptitle">{title}</div><div class="psub">{sub}</div>',
+                unsafe_allow_html=True)
 
 
 def band(risk):
@@ -408,12 +478,21 @@ def style_chart(ch, height=300):
 
 
 st.markdown("""
-<div class="hero">
-  <div class="eyebrow">DS-311 Data Mining &nbsp;\u00b7&nbsp; Group 03 &nbsp;\u00b7&nbsp; Project P10</div>
-  <h1>Student Success Early-Warning</h1>
-  <div class="sub">Advisor decision-support platform: identify students at risk of dropping out early enough to help.</div>
-  <div class="chips"><span class="chip">4,424 students</span><span class="chip">36 features</span>
-    <span class="chip">Dropout \u00b7 Enrolled \u00b7 Graduate</span><span class="chip">Rules \u00b7 Profiles \u00b7 Prediction</span></div>
+<div class="mast"><div class="bar"></div>
+  <div class="row">
+    <div class="brand">
+      <svg width="60" height="60" viewBox="0 0 64 64" role="img" aria-label="emblem"><circle cx="32" cy="32" r="30" fill="#0B2545"/>
+        <circle cx="32" cy="32" r="27" fill="none" stroke="#B08D3C" stroke-width="1.5"/>
+        <rect x="18" y="36" width="7" height="12" rx="1.5" fill="#fff"/><rect x="28.5" y="28" width="7" height="20" rx="1.5" fill="#fff"/>
+        <rect x="39" y="19" width="7" height="29" rx="1.5" fill="#fff"/>
+        <path d="M16 30 L26 22 L34 26 L47 13" fill="none" stroke="#B08D3C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><div class="eyebrow">DS-311 Data Mining &nbsp;\u00b7&nbsp; Group 03 &nbsp;\u00b7&nbsp; Project P10</div>
+        <div class="title">Student Success Early-Warning</div>
+        <div class="sub">Advisor decision-support platform for identifying students at risk of dropping out early enough to help.</div></div>
+    </div>
+    <div class="stats"><div class="stat"><b>4,424</b><span>students</span></div><div class="stat"><b>36</b><span>features</span></div>
+      <div class="stat"><b>3</b><span>outcomes</span></div></div>
+  </div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -780,11 +859,20 @@ def page_rules():
 def page_results():
     page_header("Model results", "Classification models compared on admission data alone and with first-semester results "
                                  "(stratified 5-fold cross-validation, macro-F1).")
-    kpi_row([
-        ("Best model", "SVM", "admission + 1st semester", NAVY),
-        ("Test macro-F1", "0.68", "accuracy 0.72", BLUE),
-        ("Baseline macro-F1", "0.22", "always predict Graduate", GREY),
-        ("Dropout precision / recall", "0.83 / 0.63", "SVM on the test set", RED)])
+    info = final_model_info()
+    if info is not None:
+        kpi_row([
+            ("Final model", info["Model"], "tuned, chosen by cross-validation", NAVY),
+            ("Test macro-F1", f"{info['Test Macro-F1']:.2f}", f"accuracy {info['Test Accuracy']:.2f}", BLUE),
+            ("Baseline macro-F1", "0.22", "always predict Graduate", GREY),
+            ("Dropout precision / recall", f"{info['Dropout Precision']:.2f} / {info['Dropout Recall']:.2f}",
+             f"{info['Model']} on the test set", RED)])
+    else:
+        kpi_row([
+            ("Best model", "SVM", "admission + 1st semester", NAVY),
+            ("Test macro-F1", "0.68", "accuracy 0.72", BLUE),
+            ("Baseline macro-F1", "0.22", "always predict Graduate", GREY),
+            ("Dropout precision / recall", "0.83 / 0.63", "SVM on the test set", RED)])
 
     res = pd.DataFrame({
         "Model": ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"],
@@ -799,12 +887,32 @@ def page_results():
                         scale=alt.Scale(domain=["Admission only", "Admission + 1st semester"], range=[LIGHT, NAVY])))
     labels = alt.Chart(long).mark_text(dy=-6, fontSize=11, color="#374151").encode(
         x=alt.X("Model:N", sort=list(res["Model"])), xOffset="Feature set:N",
-        y="Macro-F1:Q", text=alt.Text("Macro-F1:Q", format=".2f"))
-    base = alt.Chart(pd.DataFrame({"y": [0.222]})).mark_rule(color=RED, strokeDash=[5, 4]).encode(y="y:Q")
+        y=alt.Y("Macro-F1:Q", title=None), text=alt.Text("Macro-F1:Q", format=".2f"))
+    base = alt.Chart(pd.DataFrame({"y": [0.222]})).mark_rule(color=RED, strokeDash=[5, 4]).encode(y=alt.Y("y:Q", title=None))
     st.altair_chart(style_chart(bars + labels + base, 340), width="stretch")
     st.caption("Dashed red line: majority-class baseline (0.222).")
 
     st.dataframe(res, width="stretch", hide_index=True)
+    st.caption("Default settings, as in notebook 06.")
+
+    tuned = _read_results("tuned_cv_results.csv")
+    if tuned is not None:
+        st.markdown('<div class="section">Tuning and overfitting control (notebook 07)</div>', unsafe_allow_html=True)
+        d, t = tuned[tuned["Variant"] == "Default"].set_index("Model"), tuned[tuned["Variant"] == "Tuned"].set_index("Model")
+        ms = [m for m in ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"] if m in d.index and m in t.index]
+        tab = pd.DataFrame({"Model": ms,
+                            "CV macro-F1, default": d.loc[ms, "CV Macro-F1"].values, "CV macro-F1, tuned": t.loc[ms, "CV Macro-F1"].values,
+                            "Train - CV gap, default": d.loc[ms, "Gap"].values, "Train - CV gap, tuned": t.loc[ms, "Gap"].values,
+                            "Test macro-F1, default": d.loc[ms, "Test Macro-F1"].values, "Test macro-F1, tuned": t.loc[ms, "Test Macro-F1"].values})
+        st.dataframe(tab, width="stretch", hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.3f") for c in tab.columns if c != "Model"})
+        st.markdown('<div class="note"><b>Protocol:</b> every setting was chosen with stratified 5-fold cross-validation on the training '
+                    'students only. The test set was used once, at the end, and never to choose a setting. The final model is the one with '
+                    'the best cross-validated score.</div>', unsafe_allow_html=True)
+        if "Best params" in t.columns:
+            with st.expander("Settings chosen by cross-validation"):
+                st.dataframe(t.reset_index()[["Model", "Best params"]], width="stretch", hide_index=True)
+
     st.markdown('<div class="ptitle" style="font-size:18px;margin-top:22px">Learning curves</div>'
                 '<div class="psub">How each model\'s score changes as it sees more training students. '
                 'This is the classical-model version of a loss curve: the gap between the train and validation lines shows overfitting.</div>',
@@ -813,8 +921,13 @@ def page_results():
     for col in ("Train std", "Validation std"):
         if col not in lc:
             lc[col] = 0.0
-    order = LC_MODELS
-    palette = [BLUE, "#8FC1E8", GREY, TEAL, "#7CCFC4", NAVY]
+    master = ["Decision Tree", "Decision Tree (depth 6)", "Decision Tree (tuned)", "Naive Bayes", "Naive Bayes (tuned)",
+              "Random Forest", "Random Forest (depth 8)", "Random Forest (tuned)", "SVM", "SVM (tuned)"]
+    colours = {"Decision Tree": BLUE, "Decision Tree (depth 6)": "#8FC1E8", "Decision Tree (tuned)": "#8FC1E8",
+               "Naive Bayes": GREY, "Naive Bayes (tuned)": "#BAC3D1", "Random Forest": TEAL, "Random Forest (depth 8)": "#7CCFC4",
+               "Random Forest (tuned)": "#7CCFC4", "SVM": NAVY, "SVM (tuned)": "#5C7FA8"}
+    order = [m for m in master if m in set(lc["Model"])]
+    palette = [colours[m] for m in order]
     baseline = 0.222
 
     # did the models learn? one row per model, at the largest and smallest training size
@@ -837,7 +950,7 @@ def page_results():
         "Change from smallest to largest size": (last["Validation"] - first["Validation"]).values,
         "Reading": [reading(r) for _, r in last.iterrows()]})
     st.markdown("**Did the models learn?** (macro-F1 at the largest training size; the baseline of always predicting the biggest class is 0.222). "
-                "The *depth* rows limit how deep the trees may grow, the standard way to stop trees from memorising the training students.")
+                "The *depth* and *tuned* rows use limits chosen to stop the models from memorising the training students.")
     st.dataframe(summary, width="stretch", hide_index=True, column_config={
         c: st.column_config.NumberColumn(format="%+.3f" if c.startswith(("Gain", "Change")) else "%.3f")
         for c in summary.columns if c not in ("Model", "Reading")})
@@ -861,13 +974,14 @@ def page_results():
         y=alt.Y("Macro-F1:Q", scale=alt.Scale(domain=[0, 1.05])),
         color=alt.Color("Score:N", scale=alt.Scale(domain=["Train", "Validation"], range=[RED, NAVY]),
                         legend=alt.Legend(orient="top", title=None))
-    ).properties(width=230, height=190).facet(facet=alt.Facet("Model:N", sort=order, title=None), columns=3)
+    ).properties(width=190 if len(order) > 6 else 230, height=190).facet(
+        facet=alt.Facet("Model:N", sort=order, title=None), columns=4 if len(order) > 6 else 3)
     f = f.configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC") \
          .configure_view(strokeWidth=0).configure_legend(labelColor="#4B5563")
     st.altair_chart(f, width="content")
     st.markdown('<div class="note"><b>How to read it:</b> the models did learn. SVM and Random Forest score about three times the baseline. '
                 'An unrestricted Decision Tree or Random Forest reaches 1.0 on the training students because it memorises them, so its '
-                'validation score is much lower (overfitting). Limiting the depth takes the train line down towards the validation line and '
+                'validation score is much lower (overfitting). Limiting the depth, or tuning the settings by cross-validation, takes the train line down towards the validation line and '
                 'narrows the gap, which shows overfitting being controlled. The validation score is the honest measure, and all results '
                 'reported in this dashboard are validation or test scores. A flat validation line means more students would add little, '
                 'so better features are needed. Naive Bayes stays at the baseline, most likely because its assumptions do not fit these mostly '
@@ -894,15 +1008,17 @@ def page_overview():
     share = top["Students"] * top["Dropout %"] / 100 / drop_n * 100
     rules, _ = mine_rules(0.05, 0.50)
 
-    page_header("Overview", "Why this dashboard exists, what we found, and where to look next.")
-    st.markdown("Many first-year students leave university before they graduate. An advisor can only help if the risk is "
-                "visible early. This dashboard combines three analyses of one student dataset (association rules, student "
-                "profiles and prediction models) into a single decision-support tool.")
+    info = final_model_info()
+    st.markdown('<div class="statement"><div class="k">Overview</div><h2>Which first-year students need support, and when?</h2>'
+                '<p>Many first-year students leave university before they graduate. An advisor can only help if the risk is '
+                'visible early. This dashboard combines three analyses of one student dataset (association rules, student '
+                'profiles and prediction models) into a single decision-support tool.</p></div>', unsafe_allow_html=True)
     kpi_row([
         ("Students analysed", f"{n:,}", "first-year cohort", NAVY),
         ("Dropout rate", f"{drop_n / n * 100:.0f}%", f"{drop_n:,} students dropped out", RED),
         ("Highest-risk profile", f"{top['Dropout %']:.0f}%", f"dropout. {top['Students'] / n * 100:.0f}% of students, {share:.0f}% of all dropouts", TEAL),
-        ("Best model", "SVM", "macro-F1 0.68 on the held-out test set", BLUE)])
+        ("Best model", info["Model"] if info is not None else "SVM",
+         f"macro-F1 {info['Test Macro-F1']:.2f} on the held-out test set" if info is not None else "macro-F1 0.68 on the held-out test set", BLUE)])
 
     st.markdown('<div class="section">Key findings</div>', unsafe_allow_html=True)
     others = stats.iloc[1:]
@@ -1015,7 +1131,14 @@ st.sidebar.markdown('<div style="font-size:13px;color:#4B5563;line-height:1.65;m
                     'Data: UCI Predict Students\' Dropout and Academic Success (CC BY 4.0).<br><br>'
                     'Decision support for advisors, never an automatic decision.</div>', unsafe_allow_html=True)
 PAGES[choice]()
-st.markdown('<div class="footer">Student Success Early-Warning \u00b7 DS-311 Data Mining, Fall 2026 \u00b7 Group 03 \u00b7 NUST<br>'
-            'Data: UCI Predict Students\' Dropout and Academic Success (CC BY 4.0) \u00b7 '
-            '<a href="https://github.com/madeeha-noor/Student-Success-Early-Warning" target="_blank">Code on GitHub</a><br>'
-            'Decision support for advisors, never an automatic decision.</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="footer"><div class="cols">'
+    '<div><div class="h">Student Success Early-Warning</div>An advisor decision-support platform that combines association rules, '
+    'student profiles and prediction models to identify first-year students at risk of dropping out, early enough to help.</div>'
+    '<div><div class="h">Data and methods</div>UCI Predict Students\' Dropout and Academic Success (CC BY 4.0).<br>'
+    'Apriori rules, K-means profiles, Decision Tree, Naive Bayes, Random Forest, SVM.<br>'
+    '<a href="https://github.com/madeeha-noor/Student-Success-Early-Warning" target="_blank">Code and notebooks on GitHub</a></div>'
+    '<div><div class="h">Responsible use</div>Risk scores support an advisor\'s judgment and are never an automatic decision. '
+    'Rules and profiles show association, not cause.</div></div>'
+    '<div class="base">DS-311 Data Mining, Fall 2026 &nbsp;\u00b7&nbsp; Group 03 &nbsp;\u00b7&nbsp; NUST &nbsp;\u00b7&nbsp; '
+    'Areeba Zahra, Madeeha Noor, Qudsia Batool</div></div>', unsafe_allow_html=True)
