@@ -4,7 +4,7 @@ DS-311 Data Mining semester project (Fall 2026), NUST. Group G03. Project P10.
 
 We build an advisor decision-support tool that identifies first-year students at risk of dropping out, early enough to help. It combines association rules, student profiles (clustering) and prediction models, and ends in an interactive dashboard.
 
-**Live app:** `<Streamlit link >`
+**Live app:** `<[Streamlit link](https://student-success-early-warning-9weiqkrwf3mr67rsvnpzus.streamlit.app/) >`
 
 ## Team
 
