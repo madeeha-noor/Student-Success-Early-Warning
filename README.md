@@ -27,7 +27,6 @@ Realinho, V., Machado, J., Baptista, L., Martins, M. V. (2022). Predicting Stude
 | `notebooks/05_clustering` | K-means student profiles, Ward comparison, ten-seed stability |
 | `notebooks/06_classification` | Decision Tree, Naive Bayes, Random Forest and SVM with stratified cross-validation |
 | `notebooks/07_model_tuning` | Cross-validated tuning and overfitting control, learning curves |
-| `notebooks/08_precompute_dashboard_cache` | Helper: creates `results/cache/` on Colab so the dashboard opens instantly |
 | `app.py` | The Streamlit dashboard (seven pages) |
 | `results/` | Result tables written by the notebooks |
 | `results/cache/` | Saved results of the slow dashboard computations, so the app opens fast |
