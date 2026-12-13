@@ -1,0 +1,19 @@
+{
+  "Decision Tree": {
+    "max_depth": 5,
+    "min_samples_leaf": 40
+  },
+  "Naive Bayes": {
+    "var_smoothing": 0.01
+  },
+  "Random Forest": {
+    "min_samples_leaf": 1,
+    "max_features": "sqrt",
+    "max_depth": 10
+  },
+  "SVM": {
+    "C": 3,
+    "gamma": 0.01
+  },
+  "_final_model": "SVM"
+}
