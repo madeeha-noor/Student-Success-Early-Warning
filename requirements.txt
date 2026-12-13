@@ -1,12 +1,10 @@
+streamlit>=1.50
 pandas
 numpy
 scikit-learn
+scipy
 matplotlib
 seaborn
-scipy
-ucimlrepo
-streamlit
-mlxtend
-streamlit>=1.50
 altair
-
+mlxtend
+ucimlrepo
