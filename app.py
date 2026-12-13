@@ -103,7 +103,10 @@ def _read_results(name):
 
 
 def final_model_info():
+    """Final (tuned) model, if tuning results already exist as files. Never starts the slow tuning itself."""
     t = _read_results("tuned_cv_results.csv")
+    if t is None:
+        t = _read_cache("tuned_cv_results.csv")
     if t is None:
         return None
     try:
@@ -127,12 +130,99 @@ def make_pipeline():
 LC_MODELS = ["Decision Tree", "Decision Tree (depth 6)", "Naive Bayes", "Random Forest", "Random Forest (depth 8)", "SVM"]
 
 
+def _tune_everything():
+    """Cross-validated tuning of the four models on the training students only, one test evaluation at the end, and
+    learning curves for the default and the tuned versions. A compact version of notebook 07 (3-fold, small grids)."""
+    from sklearn.base import clone
+    from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+    from sklearn.model_selection import (GridSearchCV, RandomizedSearchCV, cross_validate, learning_curve, train_test_split)
+    df = load_df()
+    X_tr, X_te, y_tr, y_te = train_test_split(df[FEATURES_B], df["Target"], test_size=0.2, stratify=df["Target"], random_state=SEED)
+    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=SEED)
+
+    def pipe(model):
+        return Pipeline([("preprocessing", make_pre()), ("classifier", model)])
+
+    defaults = {
+        "Decision Tree": DecisionTreeClassifier(random_state=SEED, class_weight="balanced"),
+        "Naive Bayes": GaussianNB(),
+        "Random Forest": RandomForestClassifier(n_estimators=100, random_state=SEED, class_weight="balanced", n_jobs=1),
+        "SVM": SVC(kernel="rbf", class_weight="balanced", random_state=SEED)}
+    grids = {
+        "Decision Tree": (GridSearchCV, {"max_depth": [3, 4, 5, 6, 8, 10], "min_samples_leaf": [1, 5, 10, 20, 40]}),
+        "Naive Bayes": (GridSearchCV, {"var_smoothing": [float(v) for v in np.logspace(-9, 0, 10)]}),
+        "Random Forest": (RandomizedSearchCV, {"max_depth": [6, 8, 10, 12, None], "min_samples_leaf": [1, 3, 5, 10], "max_features": ["sqrt", 0.3]}),
+        "SVM": (GridSearchCV, {"C": [1, 3, 10], "gamma": ["scale", 0.003, 0.01]})}
+
+    def test_scores(p):
+        p.fit(X_tr, y_tr)
+        pred = p.predict(X_te)
+        return {"Test Macro-F1": f1_score(y_te, pred, average="macro"), "Test Accuracy": accuracy_score(y_te, pred),
+                "Dropout Precision": precision_score(y_te, pred, labels=["Dropout"], average=None, zero_division=0)[0],
+                "Dropout Recall": recall_score(y_te, pred, labels=["Dropout"], average=None, zero_division=0)[0]}
+
+    rows, best, tuned_models = [], {}, {}
+    for name, model in defaults.items():
+        sc = cross_validate(pipe(clone(model)), X_tr, y_tr, cv=cv, scoring="f1_macro", return_train_score=True, n_jobs=-1)
+        rows.append({"Model": name, "Variant": "Default", "CV Macro-F1": sc["test_score"].mean(), "CV Std": sc["test_score"].std(),
+                     "Train Macro-F1": sc["train_score"].mean(), **test_scores(pipe(clone(model)))})
+        Search, grid = grids[name]
+        kw = {"n_iter": 6, "random_state": SEED} if Search is RandomizedSearchCV else {}
+        search = Search(pipe(clone(model)), {f"classifier__{k}": v for k, v in grid.items()}, cv=cv, scoring="f1_macro",
+                        return_train_score=True, n_jobs=-1, refit=True, **kw).fit(X_tr, y_tr)
+        k = search.best_index_
+        params = {a.replace("classifier__", ""): (None if b is None else (float(b) if isinstance(b, (np.floating,)) else (int(b) if isinstance(b, np.integer) else b)))
+                  for a, b in search.best_params_.items()}
+        best[name] = params
+        tuned_models[name] = params
+        rows.append({"Model": name, "Variant": "Tuned", "CV Macro-F1": search.cv_results_["mean_test_score"][k],
+                     "CV Std": search.cv_results_["std_test_score"][k], "Train Macro-F1": search.cv_results_["mean_train_score"][k],
+                     **test_scores(clone(search.best_estimator_)), "Best params": json.dumps(params, default=str)})
+    res = pd.DataFrame(rows)
+    res["Gap"] = res["Train Macro-F1"] - res["CV Macro-F1"]
+    res = res[["Model", "Variant", "CV Macro-F1", "CV Std", "Train Macro-F1", "Gap", "Test Macro-F1", "Test Accuracy",
+               "Dropout Precision", "Dropout Recall", "Best params"]]
+
+    lc_rows = []
+    for name, model in defaults.items():
+        for label, m in ((name, clone(model)), (f"{name} (tuned)", clone(model).set_params(**tuned_models[name]))):
+            if isinstance(m, RandomForestClassifier):
+                m.set_params(n_estimators=60, n_jobs=1)
+            sizes, tr, va = learning_curve(pipe(m), X_tr, y_tr, cv=cv, scoring="f1_macro", n_jobs=-1,
+                                           train_sizes=np.linspace(0.15, 1.0, 8), shuffle=True, random_state=SEED)
+            for n, a, a_sd, b, b_sd in zip(sizes, tr.mean(axis=1), tr.std(axis=1), va.mean(axis=1), va.std(axis=1)):
+                lc_rows.append({"Model": label, "Training students": int(n), "Train": a, "Train std": a_sd, "Validation": b, "Validation std": b_sd})
+    final = res[res["Variant"] == "Tuned"].sort_values("CV Macro-F1", ascending=False).iloc[0]["Model"]
+    return {"cv": res, "lc": pd.DataFrame(lc_rows), "best": {**best, "_final_model": final}}
+
+
+@st.cache_data(show_spinner="Tuning the models with cross-validation (first visit only, a few minutes)...")
+def get_tuning():
+    """Tuned results: from notebook 07 (results/), from the saved cache, or computed here once."""
+    for read in (_read_results, _read_cache):
+        cv_df, lc_df = read("tuned_cv_results.csv"), read("learning_curves_tuned.csv")
+        if cv_df is not None and lc_df is not None:
+            return {"cv": cv_df, "lc": lc_df}
+    try:
+        out = _tune_everything()
+    except Exception:
+        return None
+    _write_cache(out["cv"], "tuned_cv_results.csv", index=False)
+    _write_cache(out["lc"], "learning_curves_tuned.csv", index=False)
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        (CACHE_DIR / "best_params.json").write_text(json.dumps(out["best"], indent=2, default=str))
+    except Exception:
+        pass
+    return out
+
+
 @st.cache_data(show_spinner="Preparing learning curves (first visit only)...")
 def learning_curves():
     """Train and validation macro-F1 as the number of training students grows (models and preprocessing as in notebook 06)."""
-    tuned = _read_results("learning_curves_tuned.csv")      # produced by notebook 07 (default and tuned models)
+    tuned = get_tuning()                                     # default and tuned models (notebook 07 files, cache, or computed here)
     if tuned is not None:
-        return tuned
+        return tuned["lc"]
     cached = _read_cache("learning_curves.csv")
     if cached is not None and set(LC_MODELS) <= set(cached["Model"]):
         return cached
@@ -349,14 +439,35 @@ def reasons(row):
 
 
 # ================================================================ look and feel
-NAVY, BLUE, TEAL, RED, GREY, LIGHT = "#0B2545", "#1B6CA8", "#1B7A99", "#C0392B", "#8A94A6", "#DCE3EE"
+def _theme_is_dark():
+    """True when the viewer's Streamlit theme is dark (the theme follows the computer's light or dark mode)."""
+    try:
+        return st.context.theme.type == "dark"
+    except Exception:
+        return None
 
-st.markdown("""
+
+THEME_KNOWN = _theme_is_dark()
+DARK = bool(THEME_KNOWN)
+PALETTES = {
+    False: dict(bg="#F6F8FB", card="#FFFFFF", line="#DCE3EE", ink="#0B2545", navy="#0B2545", text2="#3E4A5E", muted="#5B6577",
+                soft="#EEF4FB", hover="#F1F5FA", track="#E6EBF2", blue="#1B6CA8", gold="#B08D3C", grid="#EEF1F6", shadow="rgba(11,37,69,.07)"),
+    True: dict(bg="#0E1621", card="#162234", line="#2A3B54", ink="#EAF1FB", navy="#2F5D9A", text2="#B9C6D8", muted="#94A5BD",
+               soft="#14283F", hover="#1B2C45", track="#2A3B54", blue="#5AA9E6", gold="#D4AE5C", grid="#223149", shadow="rgba(0,0,0,.35)")}
+P = PALETTES[DARK]
+THEME_VARS = ":root {" + " ".join(f"--{k}: {v};" for k, v in P.items()) + " }"
+if THEME_KNOWN is None:   # theme not reported (very old Streamlit): follow the computer's setting with CSS only
+    THEME_VARS += " @media (prefers-color-scheme: dark) { :root {" + " ".join(f"--{k}: {v};" for k, v in PALETTES[True].items()) + " } }"
+
+NAVY, BLUE, TEAL, RED = ("#8FB4E3" if DARK else "#0B2545"), P["blue"], ("#4DB6C9" if DARK else "#1B7A99"), "#D9534F" if DARK else "#C0392B"
+GREY, LIGHT = ("#9AA6B8" if DARK else "#8A94A6"), ("#3A4C68" if DARK else "#DCE3EE")
+
+CSS_TEXT = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap');
-:root { --ink: #0B2545; --blue: #1B6CA8; --gold: #B08D3C; --line: #DCE3EE; --muted: #5B6577; }
+/*VARS*/
 html, body, [class*="css"], .stMarkdown, .stDataFrame { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; }
-.stApp { background: #F6F8FB; }
+.stApp { background: var(--bg); }
 .block-container { padding-top: 0 !important; padding-bottom: 3rem; max-width: 1240px; }
 [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer, #MainMenu { display: none !important; }
 header[data-testid="stHeader"] { background: transparent; height: 1.2rem; }
@@ -364,8 +475,8 @@ header[data-testid="stHeader"] { background: transparent; height: 1.2rem; }
 h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
 
 /* masthead */
-.mast { background: #fff; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px;
-        box-shadow: 0 2px 10px rgba(11,37,69,.07); overflow: hidden; margin-bottom: 14px; }
+.mast { background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px;
+        box-shadow: 0 2px 10px var(--shadow); overflow: hidden; margin-bottom: 14px; }
 .mast .bar { height: 6px; background: linear-gradient(90deg, #0B2545 0%, #1B6CA8 68%, #B08D3C 100%); }
 .mast .row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 30px; flex-wrap: wrap; }
 .mast .brand { display: flex; align-items: center; gap: 18px; }
@@ -378,16 +489,16 @@ h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
 .mast .stat span { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 
 /* navigation (Streamlit segmented control restyled as a tab bar; both old and new Streamlit markup) */
-[data-testid="stButtonGroup"] { background: #fff; border: 1px solid var(--line); border-radius: 8px; gap: 0 !important; padding: 0 6px; flex-wrap: wrap; }
+[data-testid="stButtonGroup"] { background: var(--card); border: 1px solid var(--line); border-radius: 8px; gap: 0 !important; padding: 0 6px; flex-wrap: wrap; }
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"],
 [data-testid="stBaseButton-segmented_control"], [data-testid="stBaseButton-segmented_controlActive"] {
     border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; outline: 0 !important;
     font-weight: 600 !important; color: var(--muted) !important; padding: 13px 18px !important; border-bottom: 3px solid transparent !important; }
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"] p { font-weight: 600 !important; color: inherit !important; }
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"]:hover, [data-testid="stBaseButton-segmented_control"]:hover {
-    color: var(--ink) !important; background: #F1F5FA !important; }
+    color: var(--ink) !important; background: var(--hover) !important; }
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"], [data-testid="stBaseButton-segmented_controlActive"] {
-    color: var(--ink) !important; border-bottom: 3px solid var(--blue) !important; background: #EEF4FB !important; }
+    color: var(--ink) !important; border-bottom: 3px solid var(--blue) !important; background: var(--soft) !important; }
 
 /* page headers */
 .eyebrow-s { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: var(--blue); font-weight: 700; margin-top: 20px; }
@@ -406,26 +517,26 @@ h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
 .statement p { color: #D8E2F0; font-size: 15px; max-width: 740px; line-height: 1.65; margin: 0; }
 
 /* cards */
-.kpi { background: #fff; border: 1px solid var(--line); border-top: 3px solid #1B6CA8; border-radius: 6px; min-height: 132px;
-       padding: 15px 18px 14px 18px; box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-top: 3px solid #1B6CA8; border-radius: 6px; min-height: 132px;
+       padding: 15px 18px 14px 18px; box-shadow: 0 1px 4px var(--shadow); height: 100%; }
 .kpi .l { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
 .kpi .v { font-family: 'Source Serif 4', Georgia, serif; font-size: 33px; font-weight: 700; color: var(--ink); line-height: 1.2; margin-top: 2px; }
 .kpi .s { font-size: 12px; color: var(--muted); }
-.card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px;
-        box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px;
+        box-shadow: 0 1px 4px var(--shadow); height: 100%; }
 .card .n { font-size: 12px; font-weight: 600; color: var(--ink); min-height: 34px; }
 .card .p { font-size: 32px; font-weight: 700; line-height: 1.2; }
 .card .d { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .band { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; }
-.note { font-size: 13px; color: #3E4A5E; margin-top: 10px; background: #EEF4FB; border-left: 3px solid var(--blue);
+.note { font-size: 13px; color: var(--text2); margin-top: 10px; background: var(--soft); border-left: 3px solid var(--blue);
         border-radius: 0 6px 6px 0; padding: 10px 14px; line-height: 1.6; }
-.finding { background: #fff; border: 1px solid var(--line); border-top: 3px solid var(--gold); border-radius: 6px; padding: 16px 18px; min-height: 262px;
-           box-shadow: 0 1px 4px rgba(11,37,69,.06); height: 100%; }
+.finding { background: var(--card); border: 1px solid var(--line); border-top: 3px solid var(--gold); border-radius: 6px; padding: 16px 18px; min-height: 262px;
+           box-shadow: 0 1px 4px var(--shadow); height: 100%; }
 .finding .t { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
 .finding .h { font-family: 'Source Serif 4', Georgia, serif; font-size: 18px; font-weight: 700; color: var(--ink); margin: 5px 0 6px 0; line-height: 1.3; }
-.finding .b { font-size: 13px; color: #4B5563; line-height: 1.6; }
-.step { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; height: 100%; box-shadow: 0 1px 4px rgba(11,37,69,.06); }
-.step .num { width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 13px; font-weight: 700;
+.finding .b { font-size: 13px; color: var(--text2); line-height: 1.6; }
+.step { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; height: 100%; box-shadow: 0 1px 4px var(--shadow); }
+.step .num { width: 26px; height: 26px; border-radius: 50%; background: var(--navy); color: #fff; font-size: 13px; font-weight: 700;
              display: flex; align-items: center; justify-content: center; margin-bottom: 8px; }
 .step .st { font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; color: var(--ink); font-size: 16px; }
 .step .sd { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.5; min-height: 56px; }
@@ -439,7 +550,8 @@ h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
 [data-testid="stDownloadButton"] button, .stButton button { border-radius: 6px; font-weight: 600; }
 button[data-baseweb="tab"] { font-weight: 600; }
 </style>
-""", unsafe_allow_html=True)
+"""
+st.markdown(CSS_TEXT.replace("/*VARS*/", THEME_VARS), unsafe_allow_html=True)
 
 
 def kpi(label, value, sub="", accent=BLUE):
@@ -472,9 +584,10 @@ def band(risk):
 
 def style_chart(ch, height=300):
     return (ch.properties(height=height)
-              .configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC")
+              .configure_axis(labelColor=P["muted"], titleColor=P["muted"], gridColor=P["grid"], domainColor=P["line"])
               .configure_view(strokeWidth=0)
-              .configure_legend(labelColor="#4B5563", titleColor="#4B5563"))
+              .configure_legend(labelColor=P["muted"], titleColor=P["muted"])
+              .configure(background=P["bg"]))
 
 
 st.markdown("""
@@ -501,8 +614,8 @@ def gauge(risk, colour, label, note=""):
     """Pure CSS donut gauge (no chart library, so it always renders the same)."""
     return (f'<div style="display:flex;align-items:center;gap:18px;margin:6px 0 10px 0">'
             f'<div style="width:132px;height:132px;border-radius:50%;flex:none;'
-            f'background:conic-gradient({colour} {risk * 3.6:.1f}deg,#E6EBF2 0);display:flex;align-items:center;justify-content:center">'
-            f'<div style="width:100px;height:100px;border-radius:50%;background:#fff;display:flex;align-items:center;'
+            f'background:conic-gradient({colour} {risk * 3.6:.1f}deg,var(--track) 0);display:flex;align-items:center;justify-content:center">'
+            f'<div style="width:100px;height:100px;border-radius:50%;background:var(--card);display:flex;align-items:center;'
             f'justify-content:center;font-size:30px;font-weight:700;color:{colour}">{risk:.0f}%</div></div>'
             f'<div><span class="band" style="background:{colour}">{label}</span>'
             f'<div class="d" style="margin-top:8px">{note}</div></div></div>')
@@ -859,6 +972,7 @@ def page_rules():
 def page_results():
     page_header("Model results", "Classification models compared on admission data alone and with first-semester results "
                                  "(stratified 5-fold cross-validation, macro-F1).")
+    get_tuning()          # tuned results (files, cache, or computed once with a spinner)
     info = final_model_info()
     if info is not None:
         kpi_row([
@@ -885,7 +999,7 @@ def page_results():
         y=alt.Y("Macro-F1:Q", scale=alt.Scale(domain=[0, 0.8])),
         color=alt.Color("Feature set:N", legend=alt.Legend(orient="top", title=None),
                         scale=alt.Scale(domain=["Admission only", "Admission + 1st semester"], range=[LIGHT, NAVY])))
-    labels = alt.Chart(long).mark_text(dy=-6, fontSize=11, color="#374151").encode(
+    labels = alt.Chart(long).mark_text(dy=-6, fontSize=11, color=P["text2"]).encode(
         x=alt.X("Model:N", sort=list(res["Model"])), xOffset="Feature set:N",
         y=alt.Y("Macro-F1:Q", title=None), text=alt.Text("Macro-F1:Q", format=".2f"))
     base = alt.Chart(pd.DataFrame({"y": [0.222]})).mark_rule(color=RED, strokeDash=[5, 4]).encode(y=alt.Y("y:Q", title=None))
@@ -895,9 +1009,14 @@ def page_results():
     st.dataframe(res, width="stretch", hide_index=True)
     st.caption("Default settings, as in notebook 06.")
 
-    tuned = _read_results("tuned_cv_results.csv")
+    tuned_out = get_tuning()
+    tuned = tuned_out["cv"] if tuned_out is not None else None
+    if tuned_out is None:
+        st.warning("The tuned results could not be computed on this server (it may be too small). Create them once on Colab with "
+                   "`precompute_cache.ipynb` (or notebook 07) and upload the files to `results/cache/` (or `results/`). "
+                   "The page below then shows them straight away.")
     if tuned is not None:
-        st.markdown('<div class="section">Tuning and overfitting control (notebook 07)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section">Tuning and overfitting control</div>', unsafe_allow_html=True)
         d, t = tuned[tuned["Variant"] == "Default"].set_index("Model"), tuned[tuned["Variant"] == "Tuned"].set_index("Model")
         ms = [m for m in ["Decision Tree", "Naive Bayes", "Random Forest", "SVM"] if m in d.index and m in t.index]
         tab = pd.DataFrame({"Model": ms,
@@ -906,7 +1025,7 @@ def page_results():
                             "Test macro-F1, default": d.loc[ms, "Test Macro-F1"].values, "Test macro-F1, tuned": t.loc[ms, "Test Macro-F1"].values})
         st.dataframe(tab, width="stretch", hide_index=True,
                      column_config={c: st.column_config.NumberColumn(format="%.3f") for c in tab.columns if c != "Model"})
-        st.markdown('<div class="note"><b>Protocol:</b> every setting was chosen with stratified 5-fold cross-validation on the training '
+        st.markdown('<div class="note"><b>Protocol:</b> every setting was chosen with stratified cross-validation (3-fold in the dashboard run, 5-fold in notebook 07) on the training '
                     'students only. The test set was used once, at the end, and never to choose a setting. The final model is the one with '
                     'the best cross-validated score.</div>', unsafe_allow_html=True)
         if "Best params" in t.columns:
@@ -976,8 +1095,8 @@ def page_results():
                         legend=alt.Legend(orient="top", title=None))
     ).properties(width=190 if len(order) > 6 else 230, height=190).facet(
         facet=alt.Facet("Model:N", sort=order, title=None), columns=4 if len(order) > 6 else 3)
-    f = f.configure_axis(labelColor="#4B5563", titleColor="#4B5563", gridColor="#EEF1F6", domainColor="#CBD2DC") \
-         .configure_view(strokeWidth=0).configure_legend(labelColor="#4B5563")
+    f = f.configure_axis(labelColor=P["muted"], titleColor=P["muted"], gridColor=P["grid"], domainColor=P["line"]) \
+         .configure_view(strokeWidth=0).configure_legend(labelColor=P["muted"]).configure(background=P["bg"])
     st.altair_chart(f, width="content")
     st.markdown('<div class="note"><b>How to read it:</b> the models did learn. SVM and Random Forest score about three times the baseline. '
                 'An unrestricted Decision Tree or Random Forest reaches 1.0 on the training students because it memorises them, so its '
@@ -1106,7 +1225,7 @@ def precompute():
     """python app.py --precompute : compute the slow results once and save them in results/cache/ (commit that folder)."""
     import shutil
     shutil.rmtree(CACHE_DIR, ignore_errors=True)
-    for label, fn in [("learning curves", learning_curves), ("student risk scores", scored_students),
+    for label, fn in [("model tuning and learning curves", get_tuning), ("student risk scores", scored_students),
                       ("clustering evaluation", cluster_evaluation)]:
         print(f"Computing {label} ...", flush=True)
         fn()
@@ -1124,9 +1243,9 @@ PAGES = {"Overview": page_overview, "At-risk students": page_risk_list, "What-if
 NAV = list(PAGES)
 st.session_state.setdefault("nav", NAV[0])
 choice = st.segmented_control("Navigate", NAV, key="nav", label_visibility="collapsed") or NAV[0]
-st.sidebar.markdown('<div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6B7280;font-weight:600">'
+st.sidebar.markdown('<div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:600">'
                     'About</div>', unsafe_allow_html=True)
-st.sidebar.markdown('<div style="font-size:13px;color:#4B5563;line-height:1.65;margin-top:6px"><b style="color:#0B2545">Group 03</b><br>'
+st.sidebar.markdown('<div style="font-size:13px;color:var(--text2);line-height:1.65;margin-top:6px"><b style="color:var(--ink)">Group 03</b><br>'
                     'Areeba Zahra \u00b7 Madeeha Noor \u00b7 Qudsia Batool<br><br>'
                     'Data: UCI Predict Students\' Dropout and Academic Success (CC BY 4.0).<br><br>'
                     'Decision support for advisors, never an automatic decision.</div>', unsafe_allow_html=True)
