@@ -10,6 +10,7 @@ Pages
 6. About              data, methods, limits, team
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -91,6 +92,20 @@ def _write_cache(df, name, **kw):
 
 
 RESULTS_DIR = Path(__file__).parent / "results"
+
+# The free Streamlit Community Cloud server is small. There the slow computations must come from the saved files in
+# results/cache/ (made once with notebooks/08_precompute_dashboard_cache.ipynb); they are never started on the server.
+ON_CLOUD = str(Path(__file__).resolve()).startswith("/mount/src") or os.environ.get("FORCE_CLOUD_MODE") == "1"
+
+
+class CacheMissing(Exception):
+    pass
+
+
+def need_cache(what):
+    st.warning(f"The saved results for **{what}** are not in the repository yet, and this server is too small to compute them. "
+               "Run `notebooks/08_precompute_dashboard_cache.ipynb` on Colab and upload the files to `results/cache/` on GitHub, "
+               "then reboot the app.")
 
 
 def _read_results(name):
@@ -203,6 +218,8 @@ def get_tuning():
         cv_df, lc_df = read("tuned_cv_results.csv"), read("learning_curves_tuned.csv")
         if cv_df is not None and lc_df is not None:
             return {"cv": cv_df, "lc": lc_df}
+    if ON_CLOUD:
+        return None
     try:
         out = _tune_everything()
     except Exception:
@@ -223,6 +240,8 @@ def learning_curves():
     tuned = get_tuning()                                     # default and tuned models (notebook 07 files, cache, or computed here)
     if tuned is not None:
         return tuned["lc"]
+    if ON_CLOUD:
+        return None
     cached = _read_cache("learning_curves.csv")
     if cached is not None and set(LC_MODELS) <= set(cached["Model"]):
         return cached
@@ -257,6 +276,8 @@ def scored_students():
     cached = _read_cache("scored_students.csv", index_col="student_id")
     if cached is not None and len(cached) == len(load_df()):
         return cached
+    if ON_CLOUD:
+        raise CacheMissing("student risk scores")
     df = load_df()
     X, y = df[FEATURES_B], df["Target"]
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
@@ -338,6 +359,8 @@ def cluster_evaluation():
         return cached
     except Exception:
         pass
+    if ON_CLOUD:
+        raise CacheMissing("clustering evaluation")
     from sklearn.cluster import AgglomerativeClustering
     from sklearn.metrics import adjusted_rand_score, silhouette_score
     df = load_df()
@@ -641,7 +664,11 @@ def bullet_list(items):
 # ================================================================ pages
 def page_risk_list():
     page_header("At-risk students", "Students ranked by predicted dropout risk from admission data and first-semester results.")
-    full = scored_students()
+    try:
+        full = scored_students()
+    except CacheMissing as e:
+        need_cache(str(e))
+        return
 
     c1, c2 = st.columns([3, 1])
     threshold = c1.slider("Flag students with predicted risk of at least (%)", 10, 90, 60, step=5)
@@ -875,7 +902,11 @@ def page_profiles():
     st.markdown('<div class="ptitle" style="font-size:18px;margin-top:22px">How reliable are these groups?</div>'
                 '<div class="psub">Two checks from notebook 05: do a different method and different random starts find the same groups?</div>',
                 unsafe_allow_html=True)
-    ev = cluster_evaluation()
+    try:
+        ev = cluster_evaluation()
+    except CacheMissing as e:
+        need_cache(str(e))
+        return
     sil, stab, high, cross = ev["sil"], ev["stab"], ev["high"], ev["cross"]
     t1, t2 = st.tabs(["K-means vs Ward hierarchical", "Stability across 10 seeds"])
 
@@ -1037,6 +1068,9 @@ def page_results():
                 'This is the classical-model version of a loss curve: the gap between the train and validation lines shows overfitting.</div>',
                 unsafe_allow_html=True)
     lc = learning_curves()
+    if lc is None:
+        need_cache("the learning curves and tuned models")
+        return
     for col in ("Train std", "Validation std"):
         if col not in lc:
             lc[col] = 0.0
@@ -1098,18 +1132,29 @@ def page_results():
     f = f.configure_axis(labelColor=P["muted"], titleColor=P["muted"], gridColor=P["grid"], domainColor=P["line"]) \
          .configure_view(strokeWidth=0).configure_legend(labelColor=P["muted"]).configure(background=P["bg"])
     st.altair_chart(f, width="content")
+    nb_curve_note = ("With default settings Naive Bayes stays at the baseline, most likely because its tiny default smoothing and its "
+                     "assumptions do not suit these mostly categorical features; the tuned version recovers. "
+                     if "Naive Bayes (tuned)" in set(lc["Model"]) else
+                     "Naive Bayes stays at the baseline, most likely because its assumptions do not fit these mostly categorical features. ")
     st.markdown('<div class="note"><b>How to read it:</b> the models did learn. SVM and Random Forest score about three times the baseline. '
                 'An unrestricted Decision Tree or Random Forest reaches 1.0 on the training students because it memorises them, so its '
                 'validation score is much lower (overfitting). Limiting the depth, or tuning the settings by cross-validation, takes the train line down towards the validation line and '
                 'narrows the gap, which shows overfitting being controlled. The validation score is the honest measure, and all results '
                 'reported in this dashboard are validation or test scores. A flat validation line means more students would add little, '
-                'so better features are needed. Naive Bayes stays at the baseline, most likely because its assumptions do not fit these mostly '
-                'categorical features. SVM has the smallest gap without any limit. '
+                'so better features are needed. ' + nb_curve_note +
+                'SVM has the smallest gap without any limit. '
                 'Computed on the 80% training split with 3-fold cross-validation; forests use 100 trees here.</div>',
                 unsafe_allow_html=True)
     st.write("")
-    st.markdown('<div class="note">First-semester results lift every useful model by about 0.06 to 0.10 macro-F1. '
-                'Naive Bayes stays near the baseline. The Enrolled class is the hardest to separate. '
+    nb_extra = "With default settings Naive Bayes stays near the baseline. "
+    if tuned is not None and "Naive Bayes" in tuned["Model"].values:
+        _nb = tuned[tuned["Model"] == "Naive Bayes"].set_index("Variant")["CV Macro-F1"]
+        if {"Default", "Tuned"} <= set(_nb.index):
+            nb_extra = (f"With default settings Naive Bayes stays near the baseline ({_nb['Default']:.2f}); tuning its smoothing "
+                        f"parameter lifts it to {_nb['Tuned']:.2f}. ")
+    st.markdown('<div class="note">With default settings, first-semester results lift the Decision Tree, Random Forest and SVM by about '
+                '0.09 to 0.12 macro-F1 (table above). ' + nb_extra +
+                'The Enrolled class is the hardest to separate. '
                 'The dashboard uses a Random Forest because it gives probabilities directly and has the higher Dropout recall.</div>',
                 unsafe_allow_html=True)
 
