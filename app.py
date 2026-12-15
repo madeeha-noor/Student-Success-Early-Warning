@@ -491,6 +491,13 @@ CSS_TEXT = """
 /*VARS*/
 html, body, [class*="css"], .stMarkdown, .stDataFrame { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; }
 .stApp { background: var(--bg); }
+/* keep ALL native Streamlit text and the sidebar in step with our palette, whatever theme Streamlit itself reports */
+.stApp, .stMarkdown, [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li, [data-testid="stCaptionContainer"], label, [data-testid="stWidgetLabel"] p { color: var(--text2); }
+[data-testid="stMarkdownContainer"] strong, [data-testid="stMarkdownContainer"] b { color: var(--ink); }
+[data-testid="stSidebar"], [data-testid="stSidebar"] > div:first-child { background: var(--card) !important; }
+[data-testid="stSidebar"] * { color: var(--text2); }
+[data-testid="stSidebar"] button svg { fill: var(--muted); color: var(--muted); }
 .block-container { padding-top: 0 !important; padding-bottom: 3rem; max-width: 1240px; }
 [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer, #MainMenu { display: none !important; }
 header[data-testid="stHeader"] { background: transparent; height: 1.2rem; }
