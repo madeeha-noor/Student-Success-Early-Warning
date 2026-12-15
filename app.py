@@ -579,6 +579,16 @@ h1, h2, h3 { font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); }
 .footer .base { border-top: 1px solid rgba(255,255,255,.18); margin-top: 22px; padding-top: 12px; font-size: 11.5px; color: #9FB2CC; }
 [data-testid="stDownloadButton"] button, .stButton button { border-radius: 6px; font-weight: 600; }
 button[data-baseweb="tab"] { font-weight: 600; }
+.stButton button {
+    background: var(--card) !important;
+    color: var(--ink) !important;
+    border: 1px solid var(--line) !important;
+}
+.stButton button:hover {
+    background: var(--soft) !important;
+    color: var(--ink) !important;
+    border-color: var(--blue) !important;
+}
 </style>
 """
 st.markdown(CSS_TEXT.replace("/*VARS*/", THEME_VARS), unsafe_allow_html=True)
